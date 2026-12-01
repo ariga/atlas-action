@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1487,14 +1488,14 @@ func (a *Actions) schemaApplyWithApproval(ctx context.Context) ([]*atlasexec.Sch
 	if err != nil {
 		return nil, err
 	}
-	// Extract repo name from the URL it's provided. e.g. "atlas://repo-name?tag=tag-name"
+	// Repo names may nest: "atlas://team/app?tag=x" is the repo "atlas://team/app".
 	u, err := a.GetURLInput("to")
 	if err != nil {
 		return nil, err
 	}
 	var repo string
 	if u.Scheme == "atlas" {
-		repo = fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+		repo = "atlas://" + path.Join(u.Host, u.Path)
 	}
 	// Wait for the schema plan to be approved and apply the changes. Without the
 	// wait-timeout input, the plan is checked once, and applying a plan that is
