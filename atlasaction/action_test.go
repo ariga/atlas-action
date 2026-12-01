@@ -2277,7 +2277,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>", heading)
 		require.Contains(t, sum, "2 new migration files detected")
 		require.Contains(t, sum, "2 reports were found in analysis")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -2360,7 +2361,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>testdata/drop_column</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/drop_column</strong>", heading)
 		require.Contains(t, sum, "2 new migration files detected")
 		require.Contains(t, sum, "2 reports were found in analysis")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -2466,7 +2468,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>migrations_destructive</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>migrations_destructive</strong>", heading)
 		require.Contains(t, sum, "2 new migration files detected")
 		require.Contains(t, sum, "2 reports were found in analysis")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -2558,7 +2561,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>migrations_destructive</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>migrations_destructive</strong>", heading)
 		require.Contains(t, sum, "2 new migration files detected")
 		require.Contains(t, sum, "2 reports were found in analysis")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -2616,7 +2620,7 @@ func TestMigrateLint(t *testing.T) {
 			"`atlas migrate lint` completed successfully, no issues found\n", tt.out.String())
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
-		require.Equal(t, `<code>atlas migrate lint</code> on <strong>testdata/migrations</strong>
+		require.Equal(t, `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations</strong>
 <table>
   <thead>
     <tr>
@@ -2653,7 +2657,7 @@ func TestMigrateLint(t *testing.T) {
 		require.Equal(t, "::error file=testdata/migrations_destructive/20230925192914.sql,line=1,title=destructive changes detected::Dropping table \"t1\" (DS102)%0A%0ADetails: https://atlasgo.io/lint/analyzers#DS102\n", tt.out.String())
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
-		require.Equal(t, `<code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
+		require.Equal(t, `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
 <table>
   <thead>
     <tr>
@@ -2754,7 +2758,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>testdata/diagnostics</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/diagnostics</strong>", heading)
 		require.Contains(t, sum, "2 new migration files detected")
 		require.Contains(t, sum, "1 reports were found in analysis")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -2776,7 +2781,8 @@ func TestMigrateLint(t *testing.T) {
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
 		sum := string(c)
-		require.Contains(t, sum, "<code>atlas migrate lint</code> on <strong>testdata/migrations</strong>")
+		heading, _, _ := strings.Cut(sum, "\n")
+		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations</strong>", heading)
 		require.Contains(t, sum, "1 new migration file detected")
 		require.Contains(t, sum, "No issues found")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
@@ -3083,7 +3089,7 @@ func destructiveReport() *atlasexec.SummaryReport {
 }
 
 // destructiveSummary is the step summary of destructiveReport without a report URL.
-const destructiveSummary = `<code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
+const destructiveSummary = `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
 <table>
   <thead>
     <tr>
@@ -3883,11 +3889,12 @@ func (m *mockSCM) CommentCopilot(_ context.Context, _ int, c *atlasaction.Copilo
 }
 
 func (m *mockSCM) CommentLint(ctx context.Context, tc *atlasaction.TriggerContext, r *atlasexec.SummaryReport) error {
-	comment, err := atlasaction.RenderTemplate("migrate-lint.tmpl", r, tc)
+	id := tc.Act.GetInput("dir-name")
+	comment, err := atlasaction.RenderTemplate("migrate-lint.tmpl", &atlasaction.MigrateLintReport{DirName: id, SummaryReport: r}, tc)
 	if err != nil {
 		return err
 	}
-	return m.comment(ctx, tc.PullRequest, tc.Act.GetInput("dir-name"), comment)
+	return m.comment(ctx, tc.PullRequest, id, comment)
 }
 
 func (m *mockSCM) CommentPlan(ctx context.Context, tc *atlasaction.TriggerContext, p *atlasexec.SchemaPlan) error {
@@ -3960,7 +3967,7 @@ func TestRenderTemplates(t *testing.T) {
 			"render-schema-plan":   renderTemplate[*atlasexec.SchemaPlan],
 			"render-plan-comment":  renderTemplate[*atlasaction.PlanComment],
 			"render-lint-comment":  renderTemplate[*atlasaction.LintComment],
-			"render-lint":          renderTemplate[*atlasexec.SummaryReport],
+			"render-lint":          renderTemplate[*atlasaction.MigrateLintReport],
 			"render-migrate-apply": renderTemplate[*atlasexec.MigrateApply],
 			"render-schema-lint":   renderTemplate[*atlasaction.SchemaLintReport],
 			"render-security-scan": renderTemplate[*atlasexec.SecurityScan],

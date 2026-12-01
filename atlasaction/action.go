@@ -238,6 +238,11 @@ type (
 		URL []string `json:"URL,omitempty"` // Redacted schema URLs
 		*atlasexec.SchemaLintReport
 	}
+	// MigrateLintReport is the data of the migrate lint comment.
+	MigrateLintReport struct {
+		DirName string // The dir-name input, which tells apart projects that lint the same path.
+		*atlasexec.SummaryReport
+	}
 	// Copilot contains both the prompt and the response from Atlas Copilot.
 	Copilot struct {
 		Session, Prompt, Response string
@@ -2468,9 +2473,9 @@ func renderPlanComment(tc *TriggerContext, c *PlanComment, limit int) (string, e
 // past them start collapsed.
 const openObjects = 15
 
-// LintComment is the data of the change summary that GitHub adds to the migrate lint comment.
+// LintComment is the data of the migrate lint comment on GitHub, which adds a change summary.
 type LintComment struct {
-	Report     *atlasexec.SummaryReport
+	Report     *MigrateLintReport
 	SummarySQL bool // Show the statements of each object in the summary.
 }
 

@@ -14,7 +14,7 @@ migrate lint -w --context {"path":"file://migrations","scmType":"GITHUB"} --dev-
 -- migrate-lint/1/stdout --
 {"Env":{"Dir":"migrations"},"Files":[{"Name":"2_users.sql","Stmts":[{"Text":"ALTER TABLE `users` ADD COLUMN `email` text NULL;"},{"Text":"CREATE TABLE `orders` (`id` integer NOT NULL, PRIMARY KEY (`id`));"}],"Changes":{"Objects":[{"Op":"modify","Object":"table \"users\"","Diff":" `id` integer NOT NULL,\n+ `email` text NULL,\n PRIMARY KEY (`id`)","Stmts":[0]},{"Op":"add","Object":"table \"orders\"","Diff":"+CREATE TABLE `orders` (\n+ `id` integer NOT NULL,\n+ PRIMARY KEY (`id`)\n+);","Stmts":[1]}],"Stmts":2}},{"Name":"3_seed.sql","Stmts":[{"Text":"INSERT INTO `users` (`id`) VALUES (1);"}],"Changes":{"Other":[0],"Stmts":1}}]}
 -- summary-expected.txt --
-<code>atlas migrate lint</code> on <strong>migrations</strong>
+<strong>app</strong> · <code>atlas migrate lint</code> on <strong>migrations</strong>
 <table>
   <thead>
     <tr>

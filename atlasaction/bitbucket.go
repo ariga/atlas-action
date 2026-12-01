@@ -353,11 +353,12 @@ func (c *BitbucketClient) CommentCopilot(context.Context, int, *Copilot) error {
 
 // CommentLint implements SCMClient.
 func (c *BitbucketClient) CommentLint(ctx context.Context, tc *TriggerContext, r *atlasexec.SummaryReport) error {
-	comment, err := RenderTemplate("migrate-lint/md", r, tc)
+	id := tc.Act.GetInput("dir-name")
+	comment, err := RenderTemplate("migrate-lint/md", &MigrateLintReport{DirName: id, SummaryReport: r}, tc)
 	if err != nil {
 		return err
 	}
-	return c.upsertComment(ctx, tc.PullRequest, tc.Act.GetInput("dir-name"), comment)
+	return c.upsertComment(ctx, tc.PullRequest, id, comment)
 }
 
 // CommentPlan implements SCMClient.

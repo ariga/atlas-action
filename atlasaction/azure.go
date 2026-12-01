@@ -303,11 +303,12 @@ func (c *AzureDevOpsClient) CommentCopilot(context.Context, int, *Copilot) error
 
 // CommentLint implements SCMClient.
 func (c *AzureDevOpsClient) CommentLint(ctx context.Context, tc *TriggerContext, r *atlasexec.SummaryReport) error {
-	comment, err := RenderTemplate("migrate-lint.tmpl", r, tc)
+	id := tc.Act.GetInput("dir-name")
+	comment, err := RenderTemplate("migrate-lint.tmpl", &MigrateLintReport{DirName: id, SummaryReport: r}, tc)
 	if err != nil {
 		return err
 	}
-	return c.upsertComment(ctx, tc.PullRequest, tc.Act.GetInput("dir-name"), comment)
+	return c.upsertComment(ctx, tc.PullRequest, id, comment)
 }
 
 // CommentPlan implements SCMClient.

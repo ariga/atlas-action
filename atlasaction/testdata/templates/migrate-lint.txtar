@@ -1,4 +1,4 @@
-# no errors
+# no errors, with the project name
 render-lint migrate-lint.tmpl data-0.json
 cmp stdout golden-0.html
 
@@ -19,9 +19,9 @@ render-lint migrate-lint.tmpl data-4.json
 cmp stdout golden-4.html
 
 -- data-0.json --
-{"URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detect New Migration Files","Text":"Found 1 new migration files (from 1 total)"}],"Files":[{"Name":"20230925192914.sql"}]}
+{"DirName":"orders","URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detect New Migration Files","Text":"Found 1 new migration files (from 1 total)"}],"Files":[{"Name":"20230925192914.sql"}]}
 -- golden-0.html --
-<code>atlas migrate lint</code> on <strong>testdata/migrations</strong>
+<strong>orders</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations</strong>
 <table>
   <thead>
     <tr>
