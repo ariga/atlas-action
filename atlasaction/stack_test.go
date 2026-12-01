@@ -730,6 +730,170 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 		require.Equal(t, tips[1:], r.tips("Y", "Z"))
 	})
 
+	t.Run("Prefetch", func(t *testing.T) {
+		// fetches records the refs of each fetch of branches or of pull request heads the action runs: the names of
+		// the branches, and #N for the head of pull request N.
+		fetches := func(calls *[]string) func(context.Context, string, ...string) *exec.Cmd {
+			return func(ctx context.Context, name string, args ...string) *exec.Cmd {
+				if name == "git" && len(args) > 0 && args[0] == "fetch" {
+					var refs []string
+					for _, a := range args {
+						if b, ok := strings.CutPrefix(a, "+refs/heads/"); ok {
+							b, _, _ = strings.Cut(b, ":")
+							refs = append(refs, b)
+						} else if p, ok := strings.CutPrefix(a, "+refs/pull/"); ok {
+							p, _, _ = strings.Cut(p, "/")
+							refs = append(refs, "#"+p)
+						}
+					}
+					if len(refs) > 0 {
+						*calls = append(*calls, strings.Join(refs, " "))
+					}
+				}
+				return exec.CommandContext(ctx, name, args...)
+			}
+		}
+		t.Run("Stacks", func(t *testing.T) {
+			r := newStackRepo(t)
+			r.branch("A", "main")
+			r.migration("A", "20260102000000", "a1")
+			r.branch("B", "A")
+			r.migration("B", "20260103000000", "b1")
+			r.branch("C", "main")
+			r.migration("C", "20260104000000", "c1")
+			r.branch("D", "main")
+			r.file("D", "d.txt", "d\n")
+			r.push("A", "B", "C", "D")
+			stacks := []*atlasaction.Stack{r.stackAt(1, 1, "main", "A", "B"), r.stackAt(2, 3, "main", "C"), r.stackAt(3, 4, "main", "D")}
+			// main moves without migrations. One fetch of all the branches tells the stacks are up to date.
+			r.file("main", "app.txt", "main\n")
+			r.push("main")
+			tips := r.tips("A", "B", "C", "D")
+			var calls []string
+			act, logs, err := r.run(nil, run{branch: "main", stacks: stacks, exec: fetches(&calls)})
+			require.NoError(t, err, logs)
+			require.Equal(t, "false", act.output["rebased"])
+			require.Equal(t, tips, r.tips("A", "B", "C", "D"))
+			require.Equal(t, []string{"A B C D main"}, calls)
+			require.Equal(t, 3, strings.Count(logs, "Migrations of all the pull requests are up to date"), logs)
+			// main gets a migration. The stacks it conflicts with fetch their branches again, as they may have moved
+			// since the run fetched them, and are restacked on their latest heads.
+			r.migration("main", "20260105000000", "m1")
+			r.push("main")
+			calls = nil
+			act, logs, err = r.run(nil, run{branch: "main", stacks: stacks, exec: fetches(&calls)})
+			require.NoError(t, err, logs)
+			require.Equal(t, "true", act.output["rebased"])
+			require.Equal(t, []string{"A B C D main", "main A B", "main C", "main D"}, calls)
+			r.requireStack("main", "A", "B")
+			r.requireStack("main", "C")
+			require.Contains(t, logs, "No pull request at or above #4 adds migrations, GitHub can rebase the stack without conflicts")
+			require.Equal(t, tips[3], r.tip("D"))
+		})
+		t.Run("MissingBranch", func(t *testing.T) {
+			// B is deleted after its stack was listed. The fetch of all the branches fails, and fetches none of them,
+			// so each stack fetches its own branches. Only the stack of B fails.
+			r := newStackRepo(t)
+			r.branch("A", "main")
+			r.migration("A", "20260102000000", "a1")
+			r.branch("B", "main")
+			r.migration("B", "20260103000000", "b1")
+			r.branch("C", "main")
+			r.migration("C", "20260104000000", "c1")
+			r.push("A", "B", "C")
+			stacks := []*atlasaction.Stack{r.stackAt(1, 1, "main", "A"), r.stackAt(2, 2, "main", "B"), r.stackAt(3, 3, "main", "C")}
+			r.git(r.origin, "update-ref", "-d", "refs/heads/B")
+			r.migration("main", "20260105000000", "m1")
+			r.push("main")
+			var calls []string
+			act, logs, err := r.run(nil, run{branch: "main", stacks: stacks, exec: fetches(&calls)})
+			require.ErrorContains(t, err, "stack #2: failed to fetch the branches of the stack", logs)
+			require.NotContains(t, err.Error(), "stack #1")
+			require.NotContains(t, err.Error(), "stack #3")
+			require.Contains(t, logs, "Failed to fetch the branches of the stacks at once, fetching them stack by stack")
+			require.Equal(t, "true", act.output["rebased"])
+			require.Equal(t, []string{"A B C main", "main A", "main B", "main C"}, calls)
+			r.requireStack("main", "A")
+			r.requireStack("main", "C")
+		})
+		t.Run("RestackedBase", func(t *testing.T) {
+			// The run finds the stack of auth and the stack of ui based on it, and fetches their branches at once.
+			// It restacks auth, so the stack of ui fetches auth again, and is restacked on its new head.
+			for _, tt := range []struct {
+				name string
+				// Whether the push leaves the remote-tracking refs as they were, like in a clone without a fetch
+				// refspec for its remote. The stack of ui must not read the old head of auth from them.
+				keepTracking bool
+			}{
+				{name: "Push"},
+				{name: "PushKeepsTrackingRefs", keepTracking: true},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					r := newStackRepo(t)
+					r.branch("auth", "main")
+					r.migration("auth", "20260102000000", "auth1")
+					r.branch("api", "auth")
+					r.migration("api", "20260103000000", "api1")
+					r.branch("ui", "auth")
+					r.migration("ui", "20260104000000", "ui1")
+					r.push("auth", "api", "ui")
+					stacks := []*atlasaction.Stack{r.stackAt(5, 1, "main", "auth", "api"), r.stackAt(9, 11, "auth", "ui")}
+					r.migration("main", "20260105000000", "m1")
+					r.push("main")
+					var calls []string
+					record := fetches(&calls)
+					hook := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+						if tt.keepTracking && name == "git" && len(args) > 0 && args[0] == "push" {
+							// Restore the remote-tracking refs the push updated.
+							const script = `refs=$(git for-each-ref --exclude=refs/remotes/origin/HEAD --format='update %(refname) %(objectname)' refs/remotes/origin) && git "$@" && printf '%s\n' "$refs" | git update-ref --stdin`
+							return exec.CommandContext(ctx, "sh", append([]string{"-c", script, "sh"}, args...)...)
+						}
+						return record(ctx, name, args...)
+					}
+					act, logs, err := r.run(nil, run{branch: "auth", stacks: stacks, exec: hook})
+					require.NoError(t, err, logs)
+					require.Equal(t, "true", act.output["rebased"])
+					require.Equal(t, []string{"api auth main ui", "main auth api", "auth ui"}, calls)
+					r.requireStack("main", "auth", "api")
+					r.requireStack("auth", "ui")
+					require.Equal(t, []string{"init", "m1", "auth1", "ui1"}, r.names("ui"))
+					require.Equal(t, []string{"ui: add ui1", botMessage}, r.log("auth", "ui"), "the old commits of auth are not replayed")
+				})
+			}
+		})
+		t.Run("MergedBelow", func(t *testing.T) {
+			// The heads of the merged pull requests below the stacks are fetched at once too, apart from the branches.
+			r := newStackRepo(t)
+			r.branch("A", "main")
+			r.migration("A", "20260102000000", "a1")
+			r.branch("B", "A")
+			r.migration("B", "20260103000000", "b1")
+			r.branch("C", "main")
+			r.migration("C", "20260104000000", "c1")
+			r.push("A", "B", "C")
+			stacks := []*atlasaction.Stack{r.stackAt(1, 1, "main", "A", "B"), r.stackAt(2, 3, "main", "C")}
+			r.land(stacks[0])
+			// B is on top of the squashed A, which GitHub can rebase it on, and is checked without a fetch of its own.
+			// C conflicts with the migration of A, and fetches its branches again.
+			tipB := r.tip("B")
+			var calls []string
+			act, logs, err := r.run(nil, run{branch: "main", stacks: stacks, exec: fetches(&calls)})
+			require.NoError(t, err, logs)
+			require.Equal(t, "true", act.output["rebased"])
+			require.Equal(t, []string{"B C main", "#1", "main C"}, calls)
+			require.Equal(t, tipB, r.tip("B"))
+			r.requireStack("main", "C")
+			// The next run has nothing to do, and fetches only twice.
+			tips := r.tips("B", "C")
+			calls = nil
+			act, logs, err = r.run(nil, run{branch: "main", stacks: stacks, exec: fetches(&calls)})
+			require.NoError(t, err, logs)
+			require.Equal(t, "false", act.output["rebased"])
+			require.Equal(t, tips, r.tips("B", "C"))
+			require.Equal(t, []string{"B C main", "#1"}, calls)
+		})
+	})
+
 	t.Run("TrunkWithPullRequest", func(t *testing.T) {
 		r := newStackRepo(t)
 		r.branch("develop", "main")

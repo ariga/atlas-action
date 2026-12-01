@@ -62,6 +62,10 @@ type (
 		// history caches the heads each branch had, for the stacks that share the
 		// branch, like the trunk of several stacks. It is nil if unknown.
 		history map[string]*BranchHistory
+		// fetched holds the local refs the run fetched at once for the stacks it found first, and did
+		// not push since: the remote-tracking refs of their branches, and the heads of their merged pull
+		// requests. A stack whose refs all are in it checks its migrations without a fetch of its own.
+		fetched map[string]bool
 	}
 	// layerState is the state of a layer while its stack is restacked.
 	layerState struct {
@@ -326,6 +330,7 @@ func (a *Actions) newRestacker(ctx context.Context, tc *TriggerContext, sc Stack
 		moved:   make(map[string]string),
 		hasPR:   make(map[string]bool),
 		history: make(map[string]*BranchHistory),
+		fetched: make(map[string]bool),
 	}
 	r.message = fmt.Sprintf("%s: rebase migration files", r.dir)
 	v, err := r.git(ctx, "--version")
@@ -419,6 +424,7 @@ func (r *restacker) run(ctx context.Context, stacks []*Stack) (pushed bool, curr
 	for _, s := range stacks {
 		seen[s.Number] = true
 	}
+	r.prefetch(ctx, stacks)
 	// The list grows with the stacks based on the branches that are restacked.
 	for i := 0; i < len(stacks); i++ {
 		s := stacks[i]
@@ -451,25 +457,11 @@ func (r *restacker) run(ctx context.Context, stacks []*Stack) (pushed bool, curr
 // conflict, and the layers above them. All the restacked branches are pushed
 // at once, and nothing is pushed if one of them fails.
 func (r *restacker) restack(ctx context.Context, s *Stack) ([]*layerState, error) {
-	var (
-		merged *StackLayer // The top merged layer, if any.
-		layers []*layerState
-	)
-open:
-	for i, l := range s.Layers {
-		switch {
-		// Only a merged pull request below the open ones is their base. One above them, like after its commits
-		// were pushed to the branch below it, ends the stack like a closed one.
-		case l.Merged && len(layers) == 0:
-			merged = &s.Layers[i]
-		case l.Open:
-			layers = append(layers, &layerState{StackLayer: l})
-		default:
-			// Pull requests above a closed one cannot merge, until it is reopened or unstacked.
-			if above := len(s.Layers) - i - 1; above > 0 {
-				r.Warningf("Stack #%d: pull request #%d is closed, skipping the %d pull request(s) above it", s.Number, l.Number, above)
-			}
-			break open
+	merged, layers, end := openLayers(s)
+	// Pull requests above a closed one cannot merge, until it is reopened or unstacked.
+	if end >= 0 {
+		if above := len(s.Layers) - end - 1; above > 0 {
+			r.Warningf("Stack #%d: pull request #%d is closed, skipping the %d pull request(s) above it", s.Number, s.Layers[end].Number, above)
 		}
 	}
 	if len(layers) == 0 {
@@ -487,15 +479,15 @@ open:
 		return nil, fmt.Errorf("pull request #%d targets %q, not the base of the stack %q", l.Number, l.Base, s.Base)
 	}
 	r.Infof("Stack #%d: %s", s.Number, describeStack(s.Base, layers))
-	if err := r.fetch(ctx, s.Base, merged, layers); err != nil {
-		return nil, err
-	}
-	trunk, err := r.git(ctx, "rev-parse", "--verify", "--quiet", r.remoteRef(s.Base)+"^{commit}")
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve the base branch %q: %w", s.Base, err)
-	}
 	// Most runs find nothing to restack, and need neither the history of the branches nor the fork points.
-	switch ok, err := r.allOnTop(ctx, trunk, merged, layers); {
+	// The check reads the branches the run fetched at once, if it did. As they may have moved since, a stack
+	// that needs a restack fetches them again, and is restacked on their latest heads.
+	prefetched := r.prefetched(s.Base, merged, layers)
+	trunk, ok, err := r.check(ctx, s.Base, merged, layers, !prefetched)
+	if err == nil && !ok && prefetched {
+		trunk, ok, err = r.check(ctx, s.Base, merged, layers, true)
+	}
+	switch {
 	case err != nil:
 		return nil, err
 	case ok:
@@ -547,6 +539,24 @@ open:
 		}
 	}
 	return layers, r.push(ctx, s, trunk, layers)
+}
+
+// openLayers returns the open layers of the stack from the bottom up, the top merged layer below them, if any, and
+// the index of the layer that ends the stack, or -1 if none does. Only a merged pull request below the open ones is
+// their base. A closed one, or a merged one above them, like after its commits were pushed to the branch below it,
+// ends the stack.
+func openLayers(s *Stack) (merged *StackLayer, layers []*layerState, end int) {
+	for i, l := range s.Layers {
+		switch {
+		case l.Merged && len(layers) == 0:
+			merged = &s.Layers[i]
+		case l.Open:
+			layers = append(layers, &layerState{StackLayer: l})
+		default:
+			return merged, layers, i
+		}
+	}
+	return merged, layers, -1
 }
 
 // belowName names what the layer was built on.
@@ -1722,21 +1732,99 @@ func (r *restacker) sumFile() (migrate.HashFile, error) {
 	return hf, nil
 }
 
-// fetch fetches the trunk, the open layers and the head of the top merged layer.
-func (r *restacker) fetch(ctx context.Context, base string, merged *StackLayer, layers []*layerState) error {
-	args := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", r.remote, fmt.Sprintf("+refs/heads/%s:%s", base, r.remoteRef(base))}
-	for _, l := range layers {
-		args = append(args, fmt.Sprintf("+refs/heads/%s:%s", l.Branch, r.remoteRef(l.Branch)))
+// prefetch fetches the trunks, the open layers and the heads of the top merged layers of the stacks at once, so that
+// each stack checks its migrations without a fetch of its own. A fetch that misses one of its refs, like a branch
+// deleted since its stack was listed, fetches none of them, and each stack then fetches its own, as a single stack does.
+func (r *restacker) prefetch(ctx context.Context, stacks []*Stack) {
+	if len(stacks) < 2 {
+		return
+	}
+	var (
+		branches []string
+		pulls    []*StackLayer
+	)
+	for _, s := range stacks {
+		merged, layers, _ := openLayers(s)
+		if len(layers) == 0 {
+			continue
+		}
+		branches = append(branches, s.Base)
+		for _, l := range layers {
+			branches = append(branches, l.Branch)
+		}
+		if merged != nil && !slices.ContainsFunc(pulls, func(p *StackLayer) bool { return p.Number == merged.Number }) {
+			pulls = append(pulls, merged)
+		}
+	}
+	slices.Sort(branches)
+	if branches = slices.Compact(branches); len(branches) == 0 {
+		return
+	}
+	if err := r.fetchBranches(ctx, branches); err != nil {
+		r.Warningf("Failed to fetch the branches of the stacks at once, fetching them stack by stack: %v", err)
+		return
+	}
+	for _, b := range branches {
+		r.fetched[r.remoteRef(b)] = true
+	}
+	if len(pulls) == 0 {
+		return
+	}
+	// The heads of merged pull requests are fetched apart, as a stack still checks its migrations without them.
+	args := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", r.remote}
+	for _, p := range pulls {
+		args = append(args, fmt.Sprintf("+refs/pull/%d/head:%s", p.Number, r.mergedRef(p)))
 	}
 	if _, err := r.git(ctx, args...); err != nil {
-		return fmt.Errorf("failed to fetch the branches of the stack: %w", err)
+		r.Warningf("Failed to fetch the heads of the merged pull requests at once, fetching them stack by stack: %v", err)
+		return
+	}
+	for _, p := range pulls {
+		r.fetched[r.mergedRef(p)] = true
+	}
+}
+
+// prefetched reports whether the run fetched all the refs the stack reads at once, and did not push them since.
+func (r *restacker) prefetched(base string, merged *StackLayer, layers []*layerState) bool {
+	refs := []string{r.remoteRef(base)}
+	for _, l := range layers {
+		refs = append(refs, r.remoteRef(l.Branch))
+	}
+	if merged != nil {
+		refs = append(refs, r.mergedRef(merged))
+	}
+	return !slices.ContainsFunc(refs, func(ref string) bool { return !r.fetched[ref] })
+}
+
+// check fetches the branches of the stack if requested, reads the heads of its trunk and its layers,
+// and reports whether the migrations of all its layers are up to date.
+func (r *restacker) check(ctx context.Context, base string, merged *StackLayer, layers []*layerState, fetch bool) (trunk string, ok bool, err error) {
+	if fetch {
+		if err := r.fetch(ctx, base, merged, layers); err != nil {
+			return "", false, err
+		}
 	}
 	for _, l := range layers {
-		var err error
 		if l.old, err = r.git(ctx, "rev-parse", "--verify", "--quiet", r.remoteRef(l.Branch)+"^{commit}"); err != nil {
-			return fmt.Errorf("failed to resolve the branch %q: %w", l.Branch, err)
+			return "", false, fmt.Errorf("failed to resolve the branch %q: %w", l.Branch, err)
 		}
 		l.new = l.old
+	}
+	if trunk, err = r.git(ctx, "rev-parse", "--verify", "--quiet", r.remoteRef(base)+"^{commit}"); err != nil {
+		return "", false, fmt.Errorf("failed to resolve the base branch %q: %w", base, err)
+	}
+	ok, err = r.allOnTop(ctx, trunk, merged, layers)
+	return trunk, ok, err
+}
+
+// fetch fetches the trunk, the open layers and the head of the top merged layer.
+func (r *restacker) fetch(ctx context.Context, base string, merged *StackLayer, layers []*layerState) error {
+	branches := []string{base}
+	for _, l := range layers {
+		branches = append(branches, l.Branch)
+	}
+	if err := r.fetchBranches(ctx, branches); err != nil {
+		return fmt.Errorf("failed to fetch the branches of the stack: %w", err)
 	}
 	if merged != nil {
 		// GitHub keeps the head of merged pull requests, even after their branch is deleted.
@@ -1746,6 +1834,16 @@ func (r *restacker) fetch(ctx context.Context, base string, merged *StackLayer, 
 		}
 	}
 	return nil
+}
+
+// fetchBranches fetches the branches into their remote-tracking refs.
+func (r *restacker) fetchBranches(ctx context.Context, branches []string) error {
+	args := []string{"fetch", "--quiet", "--no-tags", "--no-recurse-submodules", r.remote}
+	for _, b := range branches {
+		args = append(args, fmt.Sprintf("+refs/heads/%s:%s", b, r.remoteRef(b)))
+	}
+	_, err := r.git(ctx, args...)
+	return err
 }
 
 // push pushes the restacked branches at once, if the remote branches did not move since they were fetched.
@@ -1770,7 +1868,10 @@ func (r *restacker) push(ctx context.Context, s *Stack, trunk string, layers []*
 	}
 	args := append(append([]string{"push", "--atomic"}, leases...), r.remote)
 	if _, err := r.git(ctx, append(args, refs...)...); err != nil {
+		// The branches may have moved since the run fetched them, and the stacks that read them fetch them again.
+		delete(r.fetched, r.remoteRef(s.Base))
 		for _, l := range layers {
+			delete(r.fetched, r.remoteRef(l.Branch))
 			l.new = l.old
 		}
 		// A branch was pushed after it was fetched. The workflow run of that
@@ -1780,6 +1881,12 @@ func (r *restacker) push(ctx context.Context, s *Stack, trunk string, layers []*
 			return nil
 		}
 		return fmt.Errorf("failed to push %s (nothing was pushed): %w", strings.Join(names, ", "), err)
+	}
+	// The stacks based on the pushed branches fetch them again, as their remote-tracking refs may still have the old heads.
+	for _, l := range layers {
+		if l.old != l.new {
+			delete(r.fetched, r.remoteRef(l.Branch))
+		}
 	}
 	r.Infof("Pushed %s", strings.Join(names, ", "))
 	return nil
