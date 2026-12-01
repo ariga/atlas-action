@@ -1,4 +1,4 @@
-<code>atlas migrate lint</code> on <strong>{{ if eq .Env.Dir "." }}working directory{{ else }}{{ .Env.Dir }}{{ end }}</strong>
+{{ with .DirName }}<strong>{{ . }}</strong> · {{ end }}<code>atlas migrate lint</code> on <strong>{{ if eq .Env.Dir "." }}working directory{{ else }}{{ .Env.Dir }}{{ end }}</strong>
 <table>
   <thead>
     <tr>

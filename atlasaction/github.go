@@ -51,7 +51,7 @@ func (a *GitHub) MigrateLint(_ context.Context, r *atlasexec.SummaryReport) {
 	if err := a.addChecks(r); err != nil {
 		a.Errorf("failed to add checks: %v", err)
 	}
-	summary, err := renderLintComment(nil, &LintComment{Report: r}, githubSummaryLimit)
+	summary, err := renderLintComment(nil, &LintComment{Report: &MigrateLintReport{DirName: a.GetInput("dir-name"), SummaryReport: r}}, githubSummaryLimit)
 	if err != nil {
 		a.Errorf("failed to create summary: %v", err)
 		return
@@ -343,7 +343,7 @@ func (c *GitHubClient) CommentLint(ctx context.Context, tc *TriggerContext, r *a
 	id := tc.Act.GetInput("dir-name")
 	// Leave room for the marker that c.comment appends.
 	limit := githubCommentLimit - len("\n"+commentMarker(id))
-	comment, err := renderLintComment(tc, &LintComment{Report: r}, limit)
+	comment, err := renderLintComment(tc, &LintComment{Report: &MigrateLintReport{DirName: id, SummaryReport: r}}, limit)
 	if err != nil {
 		return err
 	}
