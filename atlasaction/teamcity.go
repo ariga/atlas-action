@@ -463,11 +463,8 @@ func (t *TeamCity) lintReport(r *atlasexec.SummaryReport, tagPrefix string) (int
 
 // GetType implements [Action].
 func (t *TeamCity) GetType() atlasexec.TriggerType {
-	return triggerTypeTeamCity
+	return atlasexec.TriggerTypeTeamCity
 }
-
-// triggerTypeTeamCity is the trigger type of TeamCity, which atlasexec does not define.
-const triggerTypeTeamCity atlasexec.TriggerType = "TEAMCITY"
 
 // GetTriggerContext implements [Action].
 func (t *TeamCity) GetTriggerContext(context.Context) (*TriggerContext, error) {

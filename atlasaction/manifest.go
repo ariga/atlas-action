@@ -86,7 +86,7 @@ var knownCI = []atlasexec.TriggerType{
 	atlasexec.TriggerTypeCircleCIOrb,
 	atlasexec.TriggerTypeAzureDevOps,
 	atlasexec.TriggerTypeBitbucket,
-	triggerTypeTeamCity,
+	atlasexec.TriggerTypeTeamCity,
 }
 
 // forCI returns the manifest with the inputs that are available on the CI platform.
@@ -326,7 +326,7 @@ func (a ActionsManifest) OrbTemplates(path string) error {
 
 // TeamCityTemplates writes the actions to the given path as TeamCity build configuration templates.
 func (a ActionsManifest) TeamCityTemplates(path string) error {
-	a = a.forCI(triggerTypeTeamCity)
+	a = a.forCI(atlasexec.TriggerTypeTeamCity)
 	write := func(a ActionSpec) error {
 		if err := os.MkdirAll(path, 0755); err != nil {
 			return fmt.Errorf("creating directory %s: %w", path, err)
