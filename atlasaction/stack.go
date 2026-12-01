@@ -26,7 +26,6 @@ import (
 	"ariga.io/atlas-action/internal/github"
 	"ariga.io/atlas/atlasexec"
 	"ariga.io/atlas/sql/migrate"
-	"ariga.io/atlas/sql/sqltool"
 )
 
 const (
@@ -54,7 +53,6 @@ type (
 		dir     string // Migration directory, relative to the working directory.
 		rel     string // Migration directory, relative to the repository root.
 		atlas   bool   // Whether the directory has the default Atlas format.
-		flyway  bool   // Whether the directory has the Flyway format.
 		message string // Message of the commits that fix the migration directory.
 		// moved holds the heads the branches had before this run restacked them,
 		// for the stacks that are based on them.
@@ -128,11 +126,43 @@ func (a *Actions) migrateAutoRebaseStacks(ctx context.Context, tc *TriggerContex
 		}
 	}
 	if single {
-		if out, err := a.exec(ctx, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/"+a.GetInputDefault("remote", "origin")+"/"+tc.Branch+"^{commit}"); err == nil {
+		remote := a.GetInputDefault("remote", "origin")
+		if out, err := a.exec(ctx, "git", "rev-parse", "--verify", "--quiet", "refs/remotes/"+remote+"/"+tc.Branch+"^{commit}"); err == nil {
 			head = strings.TrimSpace(string(out))
 		}
-		if branchErr = a.migrateAutoRebaseBranch(ctx, tc); branchErr != nil && len(stacks) > 0 {
-			a.Warningf("failed to rebase %q, restacking the stacks that target it: %v", tc.Branch, branchErr)
+		// A queued run may start after its branch moved again, like after a force-push that dropped the commit of its
+		// push. The rebase merges into the head of the checkout, and its push would bring back what the branch dropped.
+		if head != "" {
+			out, err := a.exec(ctx, "git", "ls-remote", remote, "refs/heads/"+tc.Branch)
+			var now string
+			for line := range strings.SplitSeq(string(out), "\n") {
+				if sha, ref, ok := strings.Cut(line, "\t"); ok && ref == "refs/heads/"+tc.Branch {
+					now = sha
+				}
+			}
+			// The rebase merges into the local branch, which an earlier step of the job may have left without the head, like
+			// a "git fetch" that moved the remote-tracking branch after the checkout. Its leased push would replace the head.
+			behind := false
+			if local, err := a.exec(ctx, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+tc.Branch+"^{commit}"); err == nil {
+				_, err = a.exec(ctx, "git", "merge-base", "--is-ancestor", head, strings.TrimSpace(string(local)))
+				behind = err != nil
+			}
+			switch {
+			case err != nil:
+				branchErr = fmt.Errorf("failed to read the head of %q: %w", tc.Branch, err)
+			case now != head:
+				a.Warningf("%q moved since it was checked out at %s, skipping its rebase. The run of the push that moved it rebases it", tc.Branch, short(head))
+				single = false
+			case behind:
+				a.Warningf("%q is checked out at a commit without its head %s, skipping its rebase. The run of the push that moved it rebases it", tc.Branch, short(head))
+				single = false
+			}
+		}
+		if single && branchErr == nil {
+			// A force-push after the check above, that drops commits of the head, must not get them back.
+			if branchErr = a.migrateAutoRebaseBranch(ctx, tc, head); branchErr != nil && len(stacks) > 0 {
+				a.Warningf("failed to rebase %q, restacking the stacks that target it: %v", tc.Branch, branchErr)
+			}
 		}
 	}
 	if len(stacks) == 0 {
@@ -293,7 +323,6 @@ func (a *Actions) newRestacker(ctx context.Context, tc *TriggerContext, sc Stack
 		dirURL:  u.String(),
 		dir:     filepath.Join(u.Host, u.Path),
 		atlas:   u.Query().Get("format") == "" || u.Query().Get("format") == formatAtlas,
-		flyway:  u.Query().Get("format") == "flyway",
 		moved:   make(map[string]string),
 		hasPR:   make(map[string]bool),
 		history: make(map[string]*BranchHistory),
@@ -592,6 +621,7 @@ func (r *restacker) forkPoint(ctx context.Context, s *Stack, l, below *layerStat
 		skip string   // Head of the branch below, whose patches the replay skips.
 		gaps []string // Why the activity of the branches below may miss heads the layer was built on.
 		more []string // Heads of the trunk that may not be fetched.
+		lost error    // Why heads of the trunk cannot be fetched, other than the remote no longer having them.
 		hist = func(branch, head string) {
 			h := history[branch]
 			if h != nil {
@@ -651,12 +681,12 @@ func (r *restacker) forkPoint(ctx context.Context, s *Stack, l, below *layerStat
 			// A trunk without a pull request is expected to only move forward, but it may have been force-pushed
 			// before the push of this run, and the layer may still have commits it dropped.
 			var gap string
-			if more, gap = r.trunkRewrites(ctx, s.Base); gap != "" {
+			if more, gap, lost = r.trunkRewrites(ctx, s.Base); gap != "" {
 				gaps = append(gaps, gap)
 			}
 		}
 	}
-	fetchErr := r.fetchMissing(ctx, tips)
+	fetchErr := errors.Join(r.fetchMissing(ctx, tips), lost)
 	tips = append(tips, more...)
 	cands, err := r.forkCandidates(ctx, l.old, tips)
 	if err != nil {
@@ -745,24 +775,37 @@ func (r *restacker) forkPoint(ctx context.Context, s *Stack, l, below *layerStat
 }
 
 // trunkRewrites returns the heads the trunk had around its force-pushes, and fetches the ones the clone does not
-// have. As a trunk without a pull request is expected to only move forward, heads that cannot be fetched are left
+// have. As a trunk without a pull request is expected to only move forward, heads the remote no longer has are left
 // out, and so are all of them if the activity is not available (404). If reading the activity fails otherwise,
-// it returns why, as a gap in the history of the trunk.
-func (r *restacker) trunkRewrites(ctx context.Context, branch string) (heads []string, gap string) {
+// it returns why, as a gap in the history of the trunk. If fetching the heads fails otherwise, like on a network
+// error, it returns the error, as the heads it cannot fetch may hide the commits the trunk dropped.
+func (r *restacker) trunkRewrites(ctx context.Context, branch string) (heads []string, gap string, _ error) {
 	// Not cached for the run: the trunk may be force-pushed while the stacks on it are restacked.
 	heads, err := r.sc.ForcePushes(ctx, branch)
 	switch {
 	case err != nil:
 		r.Warningf("failed to read the force-pushes of branch %q: %v", branch, err)
 		if !errors.Is(err, github.ErrNotFound) {
-			return nil, fmt.Sprintf("the force-pushes of branch %q cannot be read", branch)
+			return nil, fmt.Sprintf("the force-pushes of branch %q cannot be read", branch), nil
 		}
 	default:
 		if err := r.fetchMissing(ctx, heads); err != nil {
+			if !notOurRef(err) {
+				return heads, "", err
+			}
 			r.Warningf("failed to fetch some of the heads branch %q was force-pushed from: %v", branch, err)
 		}
 	}
-	return heads, ""
+	return heads, "", nil
+}
+
+// notOurRef reports whether each failed fetch of fetchMissing is of a commit the remote does not have.
+func notOurRef(err error) bool {
+	errs := []error{err}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = j.Unwrap()
+	}
+	return !slices.ContainsFunc(errs, func(e error) bool { return !strings.Contains(e.Error(), "not our ref") })
 }
 
 // forkCandidates returns the newest commits of the layer that one of the heads has, in a single walk of the
@@ -1036,6 +1079,20 @@ func (r *restacker) firstConflict(ctx context.Context, base, trunk string, layer
 			r.Infof("#%d (%s): migrations conflict with %s", l.Number, l.Branch, parentName)
 			first = i
 		}
+		if !ok {
+			// The branch below did not only move forward since the layer was built on it, like a branch of another stack
+			// that was restacked, or a layer below that was amended. The layer has the migrations it had, under their old
+			// versions or contents, also above a layer that only lags behind the one below it.
+			switch forward, err := r.gitTest(ctx, "merge-base", "--is-ancestor", l.fork.commit, parent); {
+			case err != nil:
+				return 0, err
+			case !forward:
+				if i != first {
+					r.Infof("#%d (%s): migrations conflict with %s", l.Number, l.Branch, parentName)
+				}
+				return first, nil
+			}
+		}
 		if first >= 0 {
 			// Whether the own commits of the layer change its migrations.
 			same, err := r.gitTest(ctx, "diff-tree", "-r", "--quiet", l.fork.commit, l.old, "--", r.sqlSpec(), r.sumSpec())
@@ -1148,9 +1205,8 @@ func (r *restacker) onTop(p, c migrate.HashFile, hashes bool) bool {
 
 // stale reports whether the parent changed migrations since the commit the layer (head c) was built on, in a way its
 // sums do not show: the layer has files on top of the ones of the parent that the commit it was built on already had,
-// like when the parent removed its last migrations since; the parent added or removed a file that the layer did not,
-// like a file atlas.sum leaves out, whose name Atlas still chains into the hashes of the files after it; or, in other
-// formats, the parent changed its files without a version.
+// like when the parent removed its last migrations since; or the parent added or removed a file that the layer did not,
+// like a file atlas.sum leaves out, whose name Atlas still chains into the hashes of the files after it.
 func (r *restacker) stale(ctx context.Context, base, parent, c string, ps, cs migrate.HashFile) (bool, error) {
 	bs, err := r.sumAt(ctx, base)
 	if err != nil {
@@ -1166,9 +1222,6 @@ func (r *restacker) stale(ctx context.Context, base, parent, c string, ps, cs mi
 		return false, err
 	}
 	for _, ch := range changes(out) {
-		if !r.atlas && versionless(ch.to) {
-			return true, nil
-		}
 		if ch.status == "A" || ch.status == "D" {
 			has, err := r.gitTest(ctx, "rev-parse", "--quiet", "--verify", c+":"+ch.to)
 			if err != nil {
@@ -1180,39 +1233,6 @@ func (r *restacker) stale(ctx context.Context, base, parent, c string, ps, cs mi
 		}
 	}
 	return false, nil
-}
-
-// versioned leaves out the files of other formats that have no version, like the repeatable migrations of Flyway
-// (R__name.sql), which are applied by name and listed after the versioned files, so their hashes chain after them.
-func (r *restacker) versioned(hf migrate.HashFile) migrate.HashFile {
-	if r.atlas {
-		return hf
-	}
-	return slices.DeleteFunc(hf, func(f struct{ N, H string }) bool { return versionless(f.N) })
-}
-
-// versionless reports whether the name is of a migration file without a version, like R__name.sql in Flyway.
-func versionless(name string) bool {
-	return path.Ext(name) == ".sql" && !strings.ContainsAny(fileVersion(path.Base(name)), "0123456789")
-}
-
-// version returns the version of a migration file, as the format of the directory reads it. Flyway compares the
-// numbers of the parts of a version, separated by dots or underscores, so V2_1, V2.1 and V2.01 have one version.
-func (r *restacker) version(name string) string {
-	if !r.flyway {
-		return fileVersion(name)
-	}
-	parts := strings.FieldsFunc(sqltool.FlywayFile{LocalFile: migrate.NewLocalFile(name, nil)}.Version(), func(c rune) bool { return c == '.' || c == '_' })
-	for i, p := range parts {
-		if n, err := strconv.Atoi(p); err == nil {
-			parts[i] = strconv.Itoa(n)
-		}
-	}
-	// Flyway also drops the trailing zero parts, so V2 and V2.0 have one version.
-	for len(parts) > 1 && parts[len(parts)-1] == "0" {
-		parts = parts[:len(parts)-1]
-	}
-	return strings.Join(parts, ".")
 }
 
 // fileVersion returns the version of a migration file in the Atlas format.
@@ -1227,8 +1247,7 @@ func (r *restacker) sumAt(ctx context.Context, c string) (migrate.HashFile, erro
 	if err != nil || !ok {
 		return nil, err
 	}
-	hf, err := r.hashFileFrom(ctx, c, name)
-	return r.versioned(hf), err
+	return r.hashFileFrom(ctx, c, name)
 }
 
 // restackLayer replays the own commits of the layer onto the parent commit, and moves its
@@ -1297,7 +1316,7 @@ func (r *restacker) restackLayer(ctx context.Context, l *layerState, parent, par
 		if !r.atlas || slices.Contains(pnames, n) {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(n)))
+		b, err := os.ReadFile(filepath.Join(r.dir, n))
 		if err != nil {
 			return "", err
 		}
@@ -1306,11 +1325,8 @@ func (r *restacker) restackLayer(ctx context.Context, l *layerState, parent, par
 			return "", fmt.Errorf("it adds the checkpoint %s, which must be recreated on top of the migrations of %s", n, parentName)
 		}
 	}
-	// Other formats may have files with the same contents, like the down files of golang-migrate.
-	if r.atlas {
-		if err := r.copies(ctx, l, parent, parentName); err != nil {
-			return "", err
-		}
+	if err := r.copies(ctx, l, parent, parentName, cs); err != nil {
+		return "", err
 	}
 	if !r.onTop(ps, cs, true) || !r.ordered(pnames, cnames) {
 		if !r.atlas {
@@ -1588,8 +1604,10 @@ func (r *restacker) ownFiles(ctx context.Context, parent, parentName string, ps 
 
 // copies fails if the replay gave the layer a copy of a migration file of the parent, including the ones atlas.sum
 // leaves out, which Atlas still runs. A layer may have copies of its own, like a migration it adds again: a file is a
-// copy if the layer has more files with its contents than before. Empty files do nothing, and are not copies.
-func (r *restacker) copies(ctx context.Context, l *layerState, parent, parentName string) error {
+// copy if the layer has more files with its contents than before. Empty files do nothing, and are not copies. In other
+// formats, only the files of atlas.sum (cs) are compared, as files that do not run up may have the same contents, like
+// the down files of golang-migrate.
+func (r *restacker) copies(ctx context.Context, l *layerState, parent, parentName string, cs migrate.HashFile) error {
 	ptree, err := r.blobs(ctx, parent)
 	if err != nil {
 		return err
@@ -1609,6 +1627,13 @@ func (r *restacker) copies(ctx context.Context, l *layerState, parent, parentNam
 			}
 		}
 		return n
+	}
+	if !r.atlas {
+		for _, tree := range []map[string]string{ptree, ctree, otree} {
+			maps.DeleteFunc(tree, func(name, _ string) bool {
+				return !slices.ContainsFunc(cs, func(f struct{ N, H string }) bool { return f.N == name })
+			})
+		}
 	}
 	var dups []string
 	for name, b := range ctree {
@@ -1694,7 +1719,7 @@ func (r *restacker) sumFile() (migrate.HashFile, error) {
 	if err := hf.UnmarshalText(b); err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", migrate.HashFileName, err)
 	}
-	return r.versioned(hf), nil
+	return hf, nil
 }
 
 // fetch fetches the trunk, the open layers and the head of the top merged layer.
@@ -1862,12 +1887,9 @@ func (r *restacker) actionCommit(ctx context.Context, c string) (bool, error) {
 }
 
 // names returns the migration files of the directory at the commit, relative to it and sorted, including the ones
-// atlas.sum leaves out, which still take their place among the versions, and for Flyway, the ones of subdirectories.
+// atlas.sum leaves out, which still take their place among the versions.
 func (r *restacker) names(ctx context.Context, c string) ([]string, error) {
 	args := []string{"ls-tree", "-z", "--name-only", "--full-tree", c}
-	if r.flyway {
-		args = append(args, "-r")
-	}
 	if r.rel != "." {
 		args = append(args, "--", r.rel+"/")
 	}
@@ -1908,13 +1930,11 @@ func (r *restacker) ordered(pnames, cnames []string) bool {
 		versions = make(map[string]bool)
 	)
 	for _, n := range pnames {
-		if !versionless(n) {
-			versions[r.version(n)] = true
-			last = max(last, n)
-		}
+		versions[fileVersion(n)] = true
+		last = max(last, n)
 	}
 	return !slices.ContainsFunc(cnames, func(n string) bool {
-		return !versionless(n) && !slices.Contains(pnames, n) && (versions[r.version(n)] || r.atlas && n < last)
+		return !slices.Contains(pnames, n) && (versions[fileVersion(n)] || r.atlas && n < last)
 	})
 }
 
@@ -1938,10 +1958,6 @@ func (r *restacker) migrationFile(name string) bool {
 
 // sqlSpec returns the pathspec of the migration files.
 func (r *restacker) sqlSpec() string {
-	if r.flyway {
-		// Flyway also reads the files in subdirectories.
-		return ":(top,glob)" + path.Join(r.rel, "**", "*.sql")
-	}
 	return ":(top,glob)" + path.Join(r.rel, "*.sql")
 }
 

@@ -2293,6 +2293,45 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 		}
 	})
 
+	t.Run("CopiedMigrationOtherFormats", func(t *testing.T) {
+		// CopiedMigration/Below in the formats that `atlas migrate rebase` does not support, where the files of B sort on top.
+		for format, name := range map[string]func(version, name string) string{
+			"golang-migrate": func(v, n string) string { return v + "_" + n + ".up.sql" },
+			"goose":          func(v, n string) string { return v + "_" + n + ".sql" },
+		} {
+			t.Run(format, func(t *testing.T) {
+				r := newStackRepo(t)
+				r.checkout("main")
+				r.git(r.dev, "rm", "--quiet", r.dir+"/20260101000000_init.sql")
+				r.formatFile("main", format, name("20260101000001", "base"))
+				r.push("main")
+				r.branch("A", "main")
+				r.formatFile("A", format, name("20260102000000", "a1"), "CREATE TABLE a1 (id int);\n")
+				r.branch("B", "A")
+				r.formatFile("B", format, name("20260103000000", "b1"), "CREATE TABLE b1 (id int);\n")
+				r.push("A", "B")
+				s := r.stack(77, "main", "A", "B")
+				r.formatFile("A", format, name("20260102000100", "a2"), "CREATE TABLE a2 (id int);\n")
+				a2 := r.gitOut(r.dev, "rev-parse", "HEAD")
+				r.push("A")
+				r.checkout("B")
+				r.git(r.dev, "cherry-pick", "--strategy-option=theirs", a2)
+				r.atlas(r.dev, "migrate", "hash", "--dir", "file://"+r.dir+"?format="+format)
+				r.git(r.dev, "commit", "--quiet", "--all", "--message", "B: hash")
+				r.push("B")
+				// A moves a2 below the copy of B, in place.
+				r.checkout("A")
+				r.git(r.dev, "reset", "--quiet", "--hard", "HEAD~1")
+				r.formatFile("A", format, name("20260102000050", "a2"), "CREATE TABLE a2 (id int);\n")
+				r.forcePush("A")
+				tips := r.tips("A", "B")
+				_, logs, err := r.run(s, run{branch: "A", inputs: map[string]string{"dir": "file://" + r.dir + "?format=" + format}})
+				require.ErrorContains(t, err, "#2 (B): it has copies of migration files of #1 (A)", logs)
+				require.Equal(t, tips, r.tips("A", "B"), "nothing is pushed")
+			})
+		}
+	})
+
 	t.Run("EmptyMigrationsNotCopies", func(t *testing.T) {
 		// A has an empty migration, and the trunk adds another one since. Empty files run nothing, and are not copies.
 		r := newStackRepo(t)
@@ -2841,6 +2880,138 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 		require.Equal(t, tips, r.tips("B", "L1"), "nothing is pushed")
 	})
 
+	t.Run("SingleStaleCheckout", func(t *testing.T) {
+		// B has a pull request to main that is not stacked, and a stack on it. The developer pushes a commit to B by
+		// mistake, and drops it with a force-push, while the run of the first push waits in the queue. That run checks
+		// out the commit of its push, as actions/checkout does, which B no longer has. The rebase of B must not push it
+		// back to B, and the stack must not be restacked onto it.
+		r := newStackRepo(t)
+		r.branch("B", "main")
+		r.migration("B", "20260102000000", "b1")
+		r.push("B")
+		r.branch("L1", "B")
+		r.migration("L1", "20260103000000", "l1")
+		r.push("L1")
+		s := r.stackAt(42, 2, "B", "L1")
+		before := r.tip("B")
+		r.file("B", "secret.txt", "oops\n")
+		r.push("B")
+		dropped := r.tip("B")
+		r.migration("main", "20260105000000", "m1")
+		r.push("main")
+		r.checkout("B")
+		r.git(r.dev, "reset", "--quiet", "--hard", "HEAD~1")
+		r.forcePush("B")
+		var checkedOut atomic.Bool
+		stale := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if checkedOut.CompareAndSwap(false, true) {
+				// actions/checkout fetches the commit of the event by its SHA, and checks it out on the branch.
+				r.git(r.ci, "fetch", "--quiet", "origin", "+"+dropped+":refs/remotes/origin/B")
+				r.git(r.ci, "checkout", "--quiet", "--force", "-B", "B", "refs/remotes/origin/B")
+			}
+			return exec.CommandContext(ctx, name, args...)
+		}
+		act, logs, err := r.run(s, run{branch: "B", before: before, commit: dropped, exec: stale, prs: []*atlasaction.PullRequest{{Number: 1, Ref: "B", Base: "main"}}})
+		require.NoError(t, err, logs)
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/B"), "the commit B dropped is not pushed back: %s", logs)
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/L1"), "nor into the stack on B: %s", logs)
+		require.Equal(t, before, r.tip("B"), logs)
+		require.Contains(t, logs, "moved since it was checked out")
+		require.Equal(t, "false", act.output["rebased"], logs)
+	})
+
+	t.Run("SingleForcePushedDuringRebase", func(t *testing.T) {
+		// B has a pull request to main that is not stacked, and a stack on it. The developer pushes a commit to B by
+		// mistake, and drops it with a force-push while the run of the first push rebases B, after that run checked that
+		// B did not move since its checkout. The rebase of B must not push the dropped commit back to B, nor the restack
+		// into the stack on B, and the run of the force-push must rebase B without it.
+		r := newStackRepo(t)
+		r.branch("B", "main")
+		r.migration("B", "20260102000000", "b1")
+		r.push("B")
+		r.branch("L1", "B")
+		r.migration("L1", "20260103000000", "l1")
+		r.push("L1")
+		s := r.stackAt(42, 2, "B", "L1")
+		before := r.tip("B")
+		r.file("B", "secret.txt", "oops\n")
+		r.push("B")
+		dropped := r.tip("B")
+		r.migration("main", "20260105000000", "m1")
+		r.push("main")
+		prs := []*atlasaction.PullRequest{{Number: 1, Ref: "B", Base: "main"}}
+		var raced atomic.Bool
+		racer := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if name == "git" && len(args) > 0 && args[0] == "push" && raced.CompareAndSwap(false, true) {
+				r.checkout("B")
+				r.git(r.dev, "reset", "--quiet", "--hard", before)
+				r.forcePush("B")
+			}
+			return exec.CommandContext(ctx, name, args...)
+		}
+		_, logs, err := r.run(s, run{branch: "B", before: before, exec: racer, prs: prs})
+		require.True(t, raced.Load())
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/B"), "the commit B dropped is not pushed back: %s", logs)
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/L1"), "nor into the stack on B: %s", logs)
+		require.ErrorContains(t, err, "failed to push changes", logs)
+		require.Contains(t, logs, "(stale info)")
+		require.Equal(t, before, r.tip("B"), logs)
+		// The run of the force-push checks out the head it pushed, as actions/checkout does, and rebases B without the
+		// dropped commit.
+		var checkedOut atomic.Bool
+		pinned := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if checkedOut.CompareAndSwap(false, true) {
+				r.git(r.ci, "fetch", "--quiet", "origin", "+"+before+":refs/remotes/origin/B")
+				r.git(r.ci, "checkout", "--quiet", "--force", "-B", "B", "refs/remotes/origin/B")
+			}
+			return exec.CommandContext(ctx, name, args...)
+		}
+		act, logs, err := r.run(s, run{branch: "B", before: dropped, commit: before, exec: pinned, prs: prs})
+		require.NoError(t, err, logs)
+		require.Equal(t, "true", act.output["rebased"], logs)
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/B"), logs)
+		require.Error(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", dropped, "refs/heads/L1"), logs)
+		r.requireStack("B", "L1")
+	})
+
+	t.Run("SingleCheckoutBehindRemote", func(t *testing.T) {
+		// B has a pull request to main that is not stacked. The developer pushes app1.txt and then app2.txt to B, and main
+		// gets a migration. The run of the first push checks out its commit, as actions/checkout does, and an earlier step
+		// of the job runs "git fetch", which moves origin/B to the second push. The rebase of B is built on the commit of
+		// the checkout, and must not replace the head of B, which has app2.txt.
+		r := newStackRepo(t)
+		r.branch("B", "main")
+		r.migration("B", "20260102000000", "b1")
+		r.push("B")
+		before := r.tip("B")
+		r.file("B", "app1.txt", "1\n")
+		r.push("B")
+		first := r.tip("B")
+		r.file("B", "app2.txt", "2\n")
+		r.push("B")
+		second := r.tip("B")
+		r.migration("main", "20260105000000", "m1")
+		r.push("main")
+		var checkedOut atomic.Bool
+		fetched := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if checkedOut.CompareAndSwap(false, true) {
+				// actions/checkout fetches the commit of the event by its SHA, and checks it out on the branch.
+				r.git(r.ci, "fetch", "--quiet", "origin", "+"+first+":refs/remotes/origin/B")
+				r.git(r.ci, "checkout", "--quiet", "--force", "-B", "B", "refs/remotes/origin/B")
+				// An earlier step of the job fetches the branches.
+				r.git(r.ci, "fetch", "--quiet", "origin")
+			}
+			return exec.CommandContext(ctx, name, args...)
+		}
+		act, logs, err := r.run(nil, run{branch: "B", before: before, commit: first, exec: fetched, prs: []*atlasaction.PullRequest{{Number: 1, Ref: "B", Base: "main"}}})
+		require.True(t, checkedOut.Load())
+		require.NoError(t, r.tryGit(r.origin, "merge-base", "--is-ancestor", second, "refs/heads/B"), "B keeps app2.txt: %v\n%s", err, logs)
+		require.NoError(t, err, logs)
+		require.Equal(t, second, r.tip("B"), logs)
+		require.Contains(t, logs, "skipping its rebase")
+		require.Equal(t, "false", act.output["rebased"], logs)
+	})
+
 	t.Run("TrunkForcePushes", func(t *testing.T) {
 		// develop has no pull request, and was force-pushed to drop y.txt, which A has. A later push to develop
 		// triggers the run, which reads the force-pushes of develop to find the head A was built on.
@@ -2906,6 +3077,81 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 			_, logs, err := r.run(s, run{branch: "develop", before: before, activity: "error"})
 			require.ErrorContains(t, err, `#1 (A): the force-pushes of branch "develop" cannot be read. It is not built on the latest head of develop`, logs)
 			require.Equal(t, tips, r.tips("A"), "nothing is pushed")
+		})
+		t.Run("FetchFails", func(t *testing.T) {
+			// The head develop had before its force-push is fetched by its SHA, and the fetch fails for another reason than
+			// the remote no longer having it, like a network error. A must not get back the commit develop dropped.
+			for _, reset := range []bool{false, true} {
+				t.Run(map[bool]string{false: "Rewritten", true: "Reset"}[reset], func(t *testing.T) {
+					r := newStackRepo(t)
+					r.branch("develop", "main")
+					r.checkout("develop")
+					r.file("develop", "x.txt", "x\n")
+					r.file("develop", "y.txt", "y\n")
+					r.git(r.dev, "reset", "--quiet", "--soft", "main")
+					r.git(r.dev, "commit", "--quiet", "--message", "develop: add x and y")
+					r.branch("A", "develop")
+					r.migration("A", "20260102000000", "a1")
+					// develop moves on, so its head before the force-push is not in A, nor in a fresh clone.
+					r.file("develop", "z.txt", "z\n")
+					r.push("develop", "A")
+					s := r.stack(15, "develop", "A")
+					r.checkout("develop")
+					r.git(r.dev, "reset", "--quiet", "--hard", "main")
+					var before string
+					if reset {
+						// develop is reset to a commit A has, which the run of the next push knows as its head before it.
+						r.forcePush("develop")
+						before = r.tip("develop")
+						r.migration("develop", time.Now().UTC().Format("20060102150405"), "d1")
+						r.push("develop")
+					} else {
+						r.file("develop", "x.txt", "x\n")
+						r.migration("develop", time.Now().UTC().Format("20060102150405"), "d1")
+						r.forcePush("develop")
+						before = r.tip("develop")
+						r.file("develop", "w.txt", "w\n")
+						r.push("develop")
+					}
+					tips := r.tips("A")
+					// Only the fetches of commits by their SHA fail.
+					unreachable := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+						if name == "git" && slices.Contains(args, "fetch") && slices.Contains(args, "--") {
+							return exec.CommandContext(ctx, "sh", "-c", "echo 'fatal: unable to access: Could not resolve host: github.com' >&2; exit 128")
+						}
+						return exec.CommandContext(ctx, name, args...)
+					}
+					_, logs, err := r.run(s, run{branch: "develop", before: before, exec: unreachable})
+					require.Error(t, err, logs)
+					require.Contains(t, err.Error(), "#1 (A): cannot fetch the heads develop had")
+					require.Equal(t, tips, r.tips("A"), "nothing is pushed")
+				})
+			}
+		})
+		t.Run("PrunedHeadSkipped", func(t *testing.T) {
+			// A head the remote no longer has is left out, and does not stop a restack that does not need it.
+			r := newStackRepo(t)
+			r.branch("develop", "main")
+			r.file("develop", "d.txt", "d\n")
+			r.push("develop")
+			r.amend("develop", "develop: d (amended)")
+			r.forcePush("develop")
+			r.branch("A", "develop")
+			r.migration("A", "20260102000000", "a1")
+			r.push("A")
+			s := r.stack(15, "develop", "A")
+			r.migration("develop", "20260105000000", "d1")
+			r.push("develop")
+			before := r.tip("develop")
+			r.file("develop", "w.txt", "w\n")
+			r.push("develop")
+			act, logs, err := r.run(s, run{branch: "develop", before: before, scm: func(s *stackSCM) atlasaction.SCMClient {
+				return &prunedForcePushes{stackSCM: s, branch: "develop"}
+			}})
+			require.NoError(t, err, logs)
+			require.Contains(t, logs, "not our ref")
+			require.Equal(t, "true", act.output["rebased"])
+			r.requireStack("develop", "A")
 		})
 	})
 
@@ -3100,6 +3346,162 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 		r.requireStack("auth", "ui")
 		require.Equal(t, []string{"ui: add ui1", botMessage}, r.log("auth", "ui"), "the old commits of auth are not replayed")
 		require.Equal(t, []string{"api: add api1", botMessage}, r.log("auth", "api"))
+	})
+
+	t.Run("StackOnRestackedBranchWithoutMigrations", func(t *testing.T) {
+		// ui is based on auth, and adds no migrations, like a stack of UI changes on a stack of schema changes. A
+		// migration on main restacks auth, which this run rewrites. ui keeps the old commits of auth, with the old
+		// versions of its migrations, so it must be restacked onto the new auth, as the layers above a restacked layer
+		// of the same stack are.
+		r := newStackRepo(t)
+		r.branch("auth", "main")
+		r.migration("auth", "20260102000000", "auth1")
+		r.branch("api", "auth")
+		r.migration("api", "20260103000000", "api1")
+		r.branch("ui", "auth")
+		r.file("ui", "ui.txt", "ui\n")
+		r.push("auth", "api", "ui")
+		stacks := []*atlasaction.Stack{
+			r.stackAt(5, 1, "main", "auth", "api"),
+			r.stackAt(9, 11, "auth", "ui"),
+		}
+		before := r.tip("main")
+		r.migration("main", "20260105000000", "m1")
+		r.push("main")
+		act, logs, err := r.run(nil, run{branch: "main", before: before, stacks: stacks})
+		require.NoError(t, err, logs)
+		require.Equal(t, "true", act.output["rebased"])
+		r.requireStack("main", "auth", "api")
+		r.requireStack("auth", "ui")
+		require.Equal(t, []string{"ui: ui.txt"}, r.log("auth", "ui"), "only the commit of ui, without the old commits of auth")
+		require.Equal(t, []string{"init", "m1", "auth1"}, r.names("ui"))
+		// The next run has nothing to do.
+		tips := r.tips("auth", "api", "ui")
+		act, logs, err = r.run(nil, run{branch: "auth", stacks: stacks})
+		require.NoError(t, err, logs)
+		require.Equal(t, "false", act.output["rebased"])
+		require.Equal(t, tips, r.tips("auth", "api", "ui"))
+	})
+
+	t.Run("StackOnRestackedBranchPushedDuringRun", func(t *testing.T) {
+		// As StackOnRestackedBranchWithoutMigrations, but the developer pushes to ui while the run restacks it, so the
+		// lease rejects its restack. The run of that push restacks ui onto the new auth.
+		r := newStackRepo(t)
+		r.branch("auth", "main")
+		r.migration("auth", "20260102000000", "auth1")
+		r.branch("api", "auth")
+		r.migration("api", "20260103000000", "api1")
+		r.branch("ui", "auth")
+		r.file("ui", "ui.txt", "ui\n")
+		r.push("auth", "api", "ui")
+		stacks := []*atlasaction.Stack{
+			r.stackAt(5, 1, "main", "auth", "api"),
+			r.stackAt(9, 11, "auth", "ui"),
+		}
+		before := r.tip("main")
+		r.migration("main", "20260105000000", "m1")
+		r.push("main")
+		var (
+			pushes   atomic.Int32
+			uiBefore string
+		)
+		racer := func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			if name == "git" && len(args) > 0 && args[0] == "push" && pushes.Add(1) == 2 {
+				uiBefore = r.tip("ui")
+				r.file("ui", "late.txt", "late\n")
+				r.push("ui")
+			}
+			return exec.CommandContext(ctx, name, args...)
+		}
+		_, logs, err := r.run(nil, run{branch: "main", before: before, stacks: stacks, exec: racer})
+		require.NoError(t, err, logs)
+		require.Contains(t, logs, "changed while it was restacked")
+		_, logs, err = r.run(nil, run{branch: "ui", before: uiBefore, stacks: stacks})
+		require.NoError(t, err, logs)
+		r.requireStack("auth", "ui")
+		require.Equal(t, []string{"ui: ui.txt", "ui: late.txt"}, r.log("auth", "ui"), logs)
+	})
+
+	t.Run("RewrittenBelowWithoutMigrations", func(t *testing.T) {
+		// B is based on A, and adds no migrations, like a stack of app changes on a schema change. After a review, the
+		// developer amends the migration of A, its SQL or its version, and force-pushes A. B keeps the old commit of A
+		// and its old migration: B conflicts with A in atlas.sum, so it must be restacked onto the new A, as when the
+		// branch below a stack is restacked (StackOnRestackedBranchWithoutMigrations).
+		for _, edit := range []string{"SQL", "Version"} {
+			t.Run(edit, func(t *testing.T) {
+				r := newStackRepo(t)
+				r.branch("A", "main")
+				r.migration("A", "20260102000000", "a1")
+				r.branch("B", "A")
+				r.file("B", "app.txt", "B\n")
+				r.push("A", "B")
+				s := r.stack(76, "main", "A", "B")
+				before := r.tip("A")
+				r.checkout("A")
+				dir := filepath.Join(r.dev, r.dir)
+				if edit == "SQL" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "20260102000000_a1.sql"), []byte("CREATE TABLE a1 (id bigint);\n"), 0644))
+				} else {
+					r.git(r.dev, "mv", r.dir+"/20260102000000_a1.sql", r.dir+"/20260102000500_a1.sql")
+				}
+				r.hashDir(dir)
+				r.git(r.dev, "add", "--all")
+				r.git(r.dev, "commit", "--quiet", "--amend", "--no-edit")
+				r.forcePush("A")
+				act, logs, err := r.run(s, run{branch: "A", before: before})
+				require.NoError(t, err, logs)
+				require.Equal(t, "true", act.output["rebased"], logs)
+				r.requireStack("main", "A", "B")
+				require.Equal(t, []string{"B: app.txt"}, r.log("A", "B"), "only the commit of B, without the old commit of A")
+				// The next run has nothing to do.
+				tips := r.tips("A", "B")
+				act, logs, err = r.run(s, run{branch: "B"})
+				require.NoError(t, err, logs)
+				require.Equal(t, "false", act.output["rebased"])
+				require.Equal(t, tips, r.tips("A", "B"))
+			})
+		}
+	})
+
+	t.Run("RewrittenBelowAboveForwardConflict", func(t *testing.T) {
+		// As RewrittenBelowWithoutMigrations, one layer higher. B and C add no migrations. A's migration is amended, and B
+		// is rebased onto the new A, but C is left on the old B, with the old a1 (like when C was cut from a stale local B,
+		// or its pull request was stacked after the run of its push). Then A gets a2: B lags behind A, which a fast-forward
+		// GitHub can rebase, but C conflicts with B in atlas.sum, and must be restacked onto the new B.
+		r := newStackRepo(t)
+		r.branch("A", "main")
+		r.migration("A", "20260102000000", "a1")
+		r.branch("B", "A")
+		r.file("B", "b.txt", "B\n")
+		r.branch("C", "B")
+		r.file("C", "c.txt", "C\n")
+		r.push("A", "B", "C")
+		s := r.stack(77, "main", "A", "B", "C")
+		oldA := r.tip("A")
+		r.checkout("A")
+		dir := filepath.Join(r.dev, r.dir)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "20260102000000_a1.sql"), []byte("CREATE TABLE a1 (id bigint);\n"), 0644))
+		r.hashDir(dir)
+		r.git(r.dev, "add", "--all")
+		r.git(r.dev, "commit", "--quiet", "--amend", "--no-edit")
+		r.forcePush("A")
+		r.rebase("B", "A", oldA)
+		before := r.tip("A")
+		r.git(r.dev, "checkout", "--quiet", "-B", "A", "origin/A")
+		r.migration("A", "20260102000100", "a2")
+		r.push("A")
+		act, logs, err := r.run(s, run{branch: "A", before: before})
+		require.NoError(t, err, logs)
+		require.Equal(t, "true", act.output["rebased"], logs)
+		r.requireStack("main", "A", "B", "C")
+		require.Equal(t, []string{"B: b.txt"}, r.log("A", "B"))
+		require.Equal(t, []string{"C: c.txt"}, r.log("B", "C"), "only the commit of C, without the old commit of A")
+		// The next run has nothing to do.
+		tips := r.tips("A", "B", "C")
+		act, logs, err = r.run(s, run{branch: "C"})
+		require.NoError(t, err, logs)
+		require.Equal(t, "false", act.output["rebased"])
+		require.Equal(t, tips, r.tips("A", "B", "C"))
 	})
 
 	t.Run("TwoDirectories", func(t *testing.T) {
@@ -3382,47 +3784,15 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 			format    string
 			trunk     []string // Files of the trunk, then the file it gets.
 			layer     string   // File of the layer.
-			layerSQL  string   // Contents of the file of the layer, if it edits a file of the trunk.
-			move      string   // File the trunk gets, or a file outside the migration directory if empty.
+			move      string   // File the trunk gets.
 			moveSQL   string   // Contents of the file the trunk gets, if it edits one of its files.
-			want      []string // Files of the layer after the run, if it is restacked.
 			wantError string
 		}{
 			// golang-migrate versions are sequential, and a restack cannot renumber them.
 			{name: "GolangMigrateSameVersion", format: "golang-migrate", trunk: []string{"1_init.up.sql"}, layer: "2_z.up.sql", move: "2_m.up.sql",
 				wantError: "#1 (A): its migrations must be moved on top of the ones of main, which `atlas migrate rebase` supports only for the \"atlas\" format"},
-			// The repeatable migrations of Flyway sort after the versioned ones in atlas.sum, and have no version.
-			{name: "FlywayRepeatable", format: "flyway", trunk: []string{"V1__init.sql", "R__view.sql"}, layer: "V3__a.sql", move: "V2__m.sql",
-				want: []string{"R__view.sql", "V1__init.sql", "V2__m.sql", "V3__a.sql", "atlas.sum"}},
-			{name: "FlywayRepeatableNoMove", format: "flyway", trunk: []string{"V1__init.sql", "R__view.sql"}, layer: "V3__a.sql"},
-			{name: "FlywayRepeatableOnly", format: "flyway", trunk: []string{"V1__init.sql", "R__a.sql"}, layer: "R__b.sql", move: "V2__m.sql",
-				want: []string{"R__a.sql", "R__b.sql", "V1__init.sql", "V2__m.sql", "atlas.sum"}},
-			// The trunk changes its repeatable migrations, which the sums of the layer do not show, but conflict in atlas.sum.
-			{name: "FlywayTrunkEditsRepeatable", format: "flyway", trunk: []string{"V1__init.sql", "R__view.sql"}, layer: "V3__a.sql", move: "R__view.sql", moveSQL: "SELECT 2;\n",
-				want: []string{"R__view.sql", "V1__init.sql", "V3__a.sql", "atlas.sum"}},
-			{name: "FlywayTrunkAddsRepeatable", format: "flyway", trunk: []string{"V1__init.sql", "R__view.sql"}, layer: "V3__a.sql", move: "R__other.sql",
-				want: []string{"R__other.sql", "R__view.sql", "V1__init.sql", "V3__a.sql", "atlas.sum"}},
-			// Flyway versions separate their parts with dots or underscores, and compare their numbers.
-			{name: "FlywaySubVersion", format: "flyway", trunk: []string{"V2__init.sql"}, layer: "V2_1__a.sql"},
-			// Flyway compares the numbers of the parts: V2026_1_2 is V2026_01_02.
-			{name: "FlywayLeadingZero", format: "flyway", trunk: []string{"V2026_01_01__init.sql"}, layer: "V2026_1_2__a.sql", move: "V2026_01_02__m.sql",
-				wantError: "#1 (A): its migrations must be moved on top of the ones of main, which `atlas migrate rebase` supports only for the \"atlas\" format"},
-			{name: "FlywaySortedVersions", format: "flyway", trunk: []string{"V2__init.sql"}, layer: "V2_2__a.sql", move: "V2_1__m.sql",
-				want: []string{"V2_1__m.sql", "V2_2__a.sql", "V2__init.sql", "atlas.sum"}},
-			{name: "FlywaySameVersion", format: "flyway", trunk: []string{"V2__init.sql"}, layer: "V2_1__a.sql", move: "V2.1__m.sql",
-				wantError: "#1 (A): its migrations must be moved on top of the ones of main, which `atlas migrate rebase` supports only for the \"atlas\" format"},
-			// Flyway drops the trailing zero parts of a version: V2.0 is V2.
-			{name: "FlywayTrailingZero", format: "flyway", trunk: []string{"V1__init.sql"}, layer: "V2.0__a.sql", move: "V2__m.sql",
-				wantError: "#1 (A): its migrations must be moved on top of the ones of main, which `atlas migrate rebase` supports only for the \"atlas\" format"},
-			// Flyway also reads the files of subdirectories.
-			{name: "FlywaySubdirRepeatable", format: "flyway", trunk: []string{"V1__init.sql", "views/R__view.sql"}, layer: "V3__a.sql", move: "views/R__view.sql", moveSQL: "SELECT 2;\n",
-				want: []string{"V1__init.sql", "V3__a.sql", "atlas.sum", "views"}},
-			{name: "FlywayDigitSubdir", format: "flyway", trunk: []string{"V1__init.sql", "v2/R__view.sql"}, layer: "V3__a.sql", move: "V2__m.sql",
-				want: []string{"V1__init.sql", "V2__m.sql", "V3__a.sql", "atlas.sum", "v2"}},
 			// golang-migrate reads only the files at the top of the directory.
 			{name: "GolangMigrateSubdirUntouched", format: "golang-migrate", trunk: []string{"1_init.up.sql", "seeds/x.sql"}, layer: "2_a.up.sql", move: "seeds/x.sql", moveSQL: "SELECT 2;\n"},
-			{name: "FlywayBothEditRepeatables", format: "flyway", trunk: []string{"V1__init.sql", "R__a.sql", "R__b.sql"}, layer: "R__a.sql", layerSQL: "SELECT 2;\n", move: "R__b.sql", moveSQL: "SELECT 3;\n",
-				want: []string{"R__a.sql", "R__b.sql", "V1__init.sql", "atlas.sum"}},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				r := newStackRepo(t)
@@ -3433,56 +3803,23 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 				}
 				r.push("main")
 				r.branch("A", "main")
-				r.formatFile("A", tt.format, tt.layer, cmp.Or(tt.layerSQL, fmt.Sprintf("-- %s\nSELECT 1;\n", tt.layer)))
+				r.formatFile("A", tt.format, tt.layer)
 				r.push("A")
 				s := r.stack(60, "main", "A")
-				if tt.move != "" {
-					r.formatFile("main", tt.format, tt.move, cmp.Or(tt.moveSQL, fmt.Sprintf("-- %s\nSELECT 1;\n", tt.move)))
-				} else {
-					r.file("main", "app.txt", "main\n")
-				}
+				r.formatFile("main", tt.format, tt.move, cmp.Or(tt.moveSQL, fmt.Sprintf("-- %s\nSELECT 1;\n", tt.move)))
 				r.push("main")
 				tips := r.tips("A")
 				act, logs, err := r.run(s, run{branch: "main", inputs: map[string]string{"dir": "file://" + r.dir + "?format=" + tt.format}})
-				switch {
-				case tt.wantError != "":
+				if tt.wantError != "" {
 					require.ErrorContains(t, err, tt.wantError, logs)
 					require.Equal(t, tips, r.tips("A"), "nothing is pushed")
-				case tt.want == nil:
-					require.NoError(t, err, logs)
-					require.Equal(t, "false", act.output["rebased"])
-					require.Equal(t, tips, r.tips("A"))
-				default:
-					require.NoError(t, err, logs)
-					require.Equal(t, "true", act.output["rebased"])
-					r.git(r.origin, "merge-base", "--is-ancestor", "main", "A")
-					require.Equal(t, tt.want, strings.Fields(r.gitOut(r.origin, "ls-tree", "--name-only", "A:"+r.dir)), "the files keep their names")
-					dir := filepath.Join(t.TempDir(), "A")
-					r.git("", "clone", "--quiet", "--branch", "A", r.origin, dir)
-					r.atlas(dir, "migrate", "validate", "--dir", "file://"+r.dir+"?format="+tt.format)
+					return
 				}
+				require.NoError(t, err, logs)
+				require.Equal(t, "false", act.output["rebased"])
+				require.Equal(t, tips, r.tips("A"))
 			})
 		}
-	})
-
-	t.Run("FlywayAtRoot", func(t *testing.T) {
-		r := newStackRepo(t, ".")
-		r.checkout("main")
-		r.git(r.dev, "rm", "--quiet", "20260101000000_init.sql", "atlas.sum")
-		r.git(r.dev, "commit", "--quiet", "--message", "rm")
-		r.formatFile("main", "flyway", "V1__init.sql")
-		r.formatFile("main", "flyway", "R__view.sql")
-		r.push("main")
-		r.branch("A", "main")
-		r.formatFile("A", "flyway", "V3__a.sql")
-		r.push("A")
-		s := r.stack(67, "main", "A")
-		r.formatFile("main", "flyway", "R__view.sql", "SELECT 2;\n")
-		r.push("main")
-		act, logs, err := r.run(s, run{branch: "main", inputs: map[string]string{"dir": "file://.?format=flyway"}})
-		require.NoError(t, err, logs)
-		require.Equal(t, "true", act.output["rebased"])
-		require.Equal(t, []string{"R__view.sql", "V1__init.sql", "V3__a.sql", "atlas.sum"}, strings.Fields(r.gitOut(r.origin, "ls-tree", "--name-only", "A")))
 	})
 
 	t.Run("RemovedBelow", func(t *testing.T) {
@@ -4045,44 +4382,30 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	t.Run("UntrackedMigrationFiles", func(t *testing.T) {
 		for _, tt := range []struct {
 			name   string
-			format string
 			ignore string // A line of .gitignore, if any.
 			file   string // Untracked file of the clone of the action, relative to the migration directory.
 			want   string // Line of git status in the error.
 		}{
 			{name: "Ignored", ignore: "migrations/*_local.sql", file: "20991231000000_local.sql", want: "!! migrations/20991231000000_local.sql"},
-			{name: "FlywaySubdirectory", format: "flyway", file: "sub/V9__x.sql", want: "?? migrations/sub/V9__x.sql"},
-			{name: "FlywayIgnoredSubdirectory", format: "flyway", ignore: "migrations/local/", file: "local/V9__x.sql", want: "!! migrations/local/V9__x.sql"},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
 				r := newStackRepo(t)
-				inputs := map[string]string{}
-				layer, move := func() { r.migration("A", "20260102000000", "a1") }, func() { r.migration("main", "20260105000000", "m1") }
-				if tt.format != "" {
-					inputs["dir"] = "file://" + r.dir + "?format=" + tt.format
-					r.checkout("main")
-					r.git(r.dev, "rm", "--quiet", r.dir+"/20260101000000_init.sql")
-					r.formatFile("main", tt.format, "V1__init.sql")
-					layer, move = func() { r.formatFile("A", tt.format, "V3__a.sql") }, func() { r.formatFile("main", tt.format, "V2__m.sql") }
-				}
 				if tt.ignore != "" {
 					r.file("main", ".gitignore", tt.ignore+"\n")
 				}
 				r.push("main")
 				r.branch("A", "main")
-				layer()
+				r.migration("A", "20260102000000", "a1")
 				r.push("A")
 				s := r.stack(75, "main", "A")
-				move()
+				r.migration("main", "20260105000000", "m1")
 				r.push("main")
 				// A file that an earlier step of the job wrote, which Atlas would hash, but the restack would not commit.
 				r.git(r.ci, "fetch", "--quiet", "origin")
 				r.git(r.ci, "checkout", "--quiet", "--force", "-B", "main", "origin/main")
-				p := filepath.Join(r.ci, r.dir, tt.file)
-				require.NoError(t, os.MkdirAll(filepath.Dir(p), 0755))
-				require.NoError(t, os.WriteFile(p, []byte("SELECT 1;\n"), 0644))
+				require.NoError(t, os.WriteFile(filepath.Join(r.ci, r.dir, tt.file), []byte("SELECT 1;\n"), 0644))
 				tips := r.tips("A")
-				_, logs, err := r.run(s, run{branch: "main", keep: true, inputs: inputs})
+				_, logs, err := r.run(s, run{branch: "main", keep: true})
 				require.ErrorContains(t, err, "restacking requires a clean migration directory, found changes in:", logs)
 				require.ErrorContains(t, err, tt.want)
 				require.Equal(t, tips, r.tips("A"), "nothing is pushed")

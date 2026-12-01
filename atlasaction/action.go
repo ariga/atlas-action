@@ -781,11 +781,12 @@ func (a *Actions) MigrateAutoRebase(ctx context.Context) error {
 	if a.GetBoolInput("stack") {
 		return a.migrateAutoRebaseStacks(ctx, tc)
 	}
-	return a.migrateAutoRebaseBranch(ctx, tc)
+	return a.migrateAutoRebaseBranch(ctx, tc, "")
 }
 
-// migrateAutoRebaseBranch rebases the migration files of the branch onto the base branch.
-func (a *Actions) migrateAutoRebaseBranch(ctx context.Context, tc *TriggerContext) error {
+// migrateAutoRebaseBranch rebases the migration files of the branch onto the base branch. If head is set, the
+// branch is pushed only if the remote branch still points to it.
+func (a *Actions) migrateAutoRebaseBranch(ctx context.Context, tc *TriggerContext, head string) error {
 	var (
 		remote     = a.GetInputDefault("remote", "origin")
 		currBranch = tc.Branch
@@ -876,7 +877,11 @@ func (a *Actions) migrateAutoRebaseBranch(ctx context.Context, tc *TriggerContex
 		fmt.Sprintf("%s: rebase migration files", dirPath)); err != nil {
 		return fmt.Errorf("failed to commit changes: %w", err)
 	}
-	if _, err = a.exec(ctx, "git", "push", remote, currBranch); err != nil {
+	push := []string{"push", remote, currBranch}
+	if head != "" {
+		push = []string{"push", fmt.Sprintf("--force-with-lease=refs/heads/%s:%s", currBranch, head), remote, currBranch}
+	}
+	if _, err = a.exec(ctx, "git", push...); err != nil {
 		return fmt.Errorf("failed to push changes: %w", err)
 	}
 	a.Infof("Migrations rebased successfully")

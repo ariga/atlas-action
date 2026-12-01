@@ -696,20 +696,19 @@ jobs:
 >   the action fetches them by their SHA, and leaves the pull requests above it as they are if one cannot be
 >   fetched. Restack them locally with `gh stack rebase`.
 > * A base branch without a pull request of its own, like `main`, is expected to only move forward. The action
->   reads only its force-pushes, to find the commits it dropped, and skips the heads it cannot fetch, or all of
->   them if the activity endpoint is not available. If reading them fails otherwise, the bottom pull request is
->   restacked only if it is built on the head the branch had before the push that triggered the run, or on the
->   head of the pull request that merged into it.
+>   reads only its force-pushes, to find the commits it dropped, and skips the heads GitHub no longer has, or all
+>   of them if the activity endpoint is not available. If fetching the others fails, nothing is pushed. If reading
+>   them fails otherwise, the bottom pull request is restacked only if it is built on the head the branch had
+>   before the push that triggered the run, or on the head of the pull request that merged into it.
 > * When the base branch of a stack is deleted, like after its pull request merged, GitHub moves the stack onto a
 >   new base without rebasing it. A restack then replays the commits of the deleted branch that the new base does
 >   not have into the bottom pull request, like `git rebase` does, while `gh stack rebase` drops them.
 > * A restack resolves only the `atlas.sum` file of the `dir` input. If the stack and the branch it targets
 >   both change another migration directory, restack it locally.
-> * In other formats than Atlas's, like `golang-migrate` or `flyway`, the action replays the commits of the pull
+> * In other formats than Atlas's, like `golang-migrate` or `goose`, the action replays the commits of the pull
 >   requests, but cannot move their migration files on top, as `atlas migrate rebase` renames only files of the
 >   Atlas format. A pull request whose migrations do not sort after the ones below it, or have their versions, is
->   left as it is, and the run fails. Files without a version, like the repeatable migrations of Flyway, are not
->   ordered: the restack replays their changes, and regenerates `atlas.sum`.
+>   left as it is, and the run fails.
 > * Atlas hashes every migration file of the directory, also the ones git does not track or ignores, which a restack
 >   would leave out of its commits. The action refuses to restack when the clone has such files, like files an earlier
 >   step of the job wrote.
