@@ -30,6 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
   build:
     needs: [release]
+    environment: release
     if: ${{ needs.release.outputs.status == 'created' }}
     runs-on: ubuntu-latest
     permissions:
