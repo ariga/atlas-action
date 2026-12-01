@@ -531,6 +531,53 @@ You can approve the plan by visiting: https://a8m.atlasgo.cloud/schemas/1/plans/
 		}`)
 		require.ErrorContains(t, tt.newActs(t).SchemaApply(context.Background()), "cannot apply a migration plan in a PENDING state")
 	})
+
+	for _, tc := range []struct{ to, repo string }{
+		{to: "atlas://team/app?tag=x", repo: "atlas://team/app"},
+		{to: "atlas://app?tag=x", repo: "atlas://app"},
+	} {
+		t.Run("repo of "+tc.to, func(t *testing.T) {
+			var (
+				calls []string
+				plan  = &atlasexec.SchemaPlanFile{URL: tc.repo + "/plans/p"}
+			)
+			m := &mockAtlas{
+				schemaPlanList: func(_ context.Context, p *atlasexec.SchemaPlanListParams) ([]atlasexec.SchemaPlanFile, error) {
+					calls = append(calls, "list "+p.Repo)
+					// No plan is pending before this deployment creates one.
+					if len(calls) == 1 {
+						return nil, nil
+					}
+					return []atlasexec.SchemaPlanFile{{URL: plan.URL, Status: "APPROVED"}}, nil
+				},
+				schemaPlan: func(_ context.Context, p *atlasexec.SchemaPlanParams) (*atlasexec.SchemaPlan, error) {
+					calls = append(calls, "plan "+p.Repo)
+					return &atlasexec.SchemaPlan{
+						File: plan,
+						Lint: &atlasexec.SummaryReport{Files: []*atlasexec.FileReport{{Error: "destructive changes detected"}}},
+					}, nil
+				},
+				schemaApplySlice: func(_ context.Context, p *atlasexec.SchemaApplyParams) ([]*atlasexec.SchemaApply, error) {
+					calls = append(calls, "apply "+p.PlanURL)
+					return nil, nil
+				},
+			}
+			act := &mockAction{
+				inputs:  map[string]string{"lint-review": "ERROR", "to": tc.to},
+				trigger: &atlasaction.TriggerContext{},
+			}
+			a, err := atlasaction.New(atlasaction.WithAction(act), atlasaction.WithAtlas(m))
+			require.NoError(t, err)
+			require.NoError(t, a.SchemaApply(context.Background()))
+			require.Equal(t, []string{
+				"list " + tc.repo,
+				"plan " + tc.repo,
+				"plan " + tc.repo,
+				"list " + tc.repo,
+				"apply " + plan.URL,
+			}, calls)
+		})
+	}
 }
 
 type (
@@ -752,6 +799,7 @@ type mockAtlas struct {
 	migrateLs         func(context.Context, *atlasexec.MigrateLsParams) (string, error)
 	migrateLintError  func(context.Context, *atlasexec.MigrateLintParams) error
 	schemaInspect     func(context.Context, *atlasexec.SchemaInspectParams) (string, error)
+	schemaApplySlice  func(context.Context, *atlasexec.SchemaApplyParams) ([]*atlasexec.SchemaApply, error)
 	schemaPush        func(context.Context, *atlasexec.SchemaPushParams) (*atlasexec.SchemaPush, error)
 	schemaPlan        func(context.Context, *atlasexec.SchemaPlanParams) (*atlasexec.SchemaPlan, error)
 	schemaPlanList    func(context.Context, *atlasexec.SchemaPlanListParams) ([]atlasexec.SchemaPlanFile, error)
@@ -877,9 +925,9 @@ func (m *mockAtlas) SchemaPlanLint(ctx context.Context, p *atlasexec.SchemaPlanL
 	return m.schemaPlanLint(ctx, p)
 }
 
-// SchemaPlanStatus implements AtlasExec.
-func (m *mockAtlas) SchemaApplySlice(context.Context, *atlasexec.SchemaApplyParams) ([]*atlasexec.SchemaApply, error) {
-	panic("unimplemented")
+// SchemaApplySlice implements AtlasExec.
+func (m *mockAtlas) SchemaApplySlice(ctx context.Context, p *atlasexec.SchemaApplyParams) ([]*atlasexec.SchemaApply, error) {
+	return m.schemaApplySlice(ctx, p)
 }
 
 // MigrateDown implements AtlasExec.
