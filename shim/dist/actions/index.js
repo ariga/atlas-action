@@ -36,12 +36,7 @@ module.exports = async function run(action) {
     }
     core.info(`Using version ${version}`);
     // Later steps of the job reuse the binary from RUNNER_TEMP, which the runner
-    // empties at the start and end of each job. Never from the workspace: it holds
-    // the user's repository, so a file there must not choose the binary that runs,
-    // and "git add ." there would commit it. The runner keeps files it cannot
-    // delete, such as those a job container wrote as root on a self-hosted runner,
-    // so each run and version gets its own folder, and the binary is runnable by
-    // every user.
+    // empties at the start and end of each job.
     const binDir = path.join(
       process.env.RUNNER_TEMP,
       `${binaryName}-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-${version}`
