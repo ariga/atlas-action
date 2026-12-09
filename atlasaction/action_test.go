@@ -3481,6 +3481,36 @@ time=NOW level=INFO msg="Schema plan already exists, linting the plan \"pr-1-Rl4
 	require.EqualError(t, newActs().SchemaPlan(ctx), "`atlas schema plan` completed with lint errors:\ndestructive changes detected")
 }
 
+// FuzzPullRequestAtlasDirectives checks that a directive, which becomes a comment line of a migration, has only letters,
+// digits, underscores, colons and spaces, whatever the description. Run with: go test -fuzz FuzzPullRequestAtlasDirectives
+func FuzzPullRequestAtlasDirectives(f *testing.F) {
+	for _, s := range []string{
+		"/atlas:nolint destructive",
+		"/atlas:txmode none\r\n/atlas:nolint\r\n",
+		"/atlas:nolint destructive\rDROP TABLE users;",
+		"/atlas:nolint x atlas:txmode none",
+		"/atlas:nolint destructive */ DROP TABLE users; /*",
+		"/atlas:nolint destructive\xe2\x80\xa8DROP TABLE users;",
+	} {
+		f.Add(s)
+	}
+	safe := regexp.MustCompile(`^atlas:(nolint|txmode)[A-Za-z0-9_ ]*$`)
+	f.Fuzz(func(t *testing.T, body string) {
+		ds, ignored := (&atlasaction.PullRequest{Body: body}).AtlasDirectives()
+		for _, d := range ds {
+			require.Regexp(t, safe, d)
+		}
+		// Each line that starts as a directive is taken or ignored.
+		var n int
+		for l := range strings.SplitSeq(body, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "/atlas:") {
+				n++
+			}
+		}
+		require.Equal(t, n, len(ds)+len(ignored))
+	})
+}
+
 func TestPullRequestAtlasDirectives(t *testing.T) {
 	for _, tt := range []struct {
 		body string
@@ -3570,6 +3600,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 		pulled  string                   // The plan file, if not pulled.
 		pushErr error                    // The error of the push.
 		calls   []string                 // The Atlas commands the action runs.
+		created []string                 // The directives of the created plan, if there is no plan of the change.
 		pushed  string                   // The migration of the pushed plan.
 		err     string
 		log     string
@@ -3627,12 +3658,98 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			pushed: "-- atlas:nolint incompatible\n-- atlas:nolint destructive\n\n" + alter,
 		},
 		{
-			name:   "directive with another value in the plan",
+			name:  "directive with another value in the plan",
+			api:   "/atlas:txmode none",
+			plan:  plan("pr-1-Rl4lBdMk", "-- atlas:txmode file\n\n"+alter),
+			calls: []string{"list"},
+			err:   `failed to add directives to the schema plan "pr-1-Rl4lBdMk": the plan has the directive "atlas:txmode file", other than "atlas:txmode none" of the pull request description: change it in the plan, or delete the plan, and run the action again`,
+		},
+		{
+			name:   "directive with another value in the plan since it was listed",
 			api:    "/atlas:txmode none",
-			plan:   plan("pr-1-Rl4lBdMk", "-- atlas:txmode file\n\n"+alter),
+			plan:   plan("pr-1-Rl4lBdMk", alter),
 			pulled: strings.Replace(pulled, "  -- Modify", "  -- atlas:txmode file\n\n  -- Modify", 1),
 			calls:  []string{"list", "pull"},
 			err:    `failed to add directives to the schema plan "pr-1-Rl4lBdMk": the plan has the directive "atlas:txmode file", other than "atlas:txmode none" of the pull request description: change it in the plan, or delete the plan, and run the action again`,
+		},
+		{
+			name: "txmode directives with other values",
+			api:  "/atlas:txmode none\n/atlas:txmode file",
+			plan: plan("pr-1-Rl4lBdMk", alter),
+			err:  `the pull request description has the directives "atlas:txmode none" and "atlas:txmode file", and Atlas takes one txmode`,
+		},
+		{
+			name:  "txmode directive in the plan",
+			api:   "/atlas:txmode file",
+			plan:  plan("pr-1-Rl4lBdMk", "-- atlas:txmode file\n\n"+alter),
+			calls: []string{"list", "lint"},
+		},
+		{
+			name:  "nolint arguments the plan has",
+			api:   "/atlas:nolint DS102 destructive",
+			plan:  plan("pr-1-Rl4lBdMk", "-- atlas:nolint destructive\n-- atlas:nolint incompatible DS102\n\n"+alter),
+			calls: []string{"list", "lint"},
+		},
+		{
+			name:   "nolint arguments the plan does not have",
+			api:    "/atlas:nolint destructive DS102\n/atlas:nolint DS102 DS103 DS103",
+			plan:   plan("pr-1-Rl4lBdMk", "-- atlas:nolint destructive\n\n"+alter),
+			pulled: strings.Replace(pulled, "  -- Modify", "  -- atlas:nolint destructive\n\n  -- Modify", 1),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint DS102\n-- atlas:nolint DS103\n-- atlas:nolint destructive\n\n" + alter,
+			log:    `msg="Adding the directives [\"atlas:nolint DS102\" \"atlas:nolint DS103\"] of the pull request description to the schema plan \"pr-1-Rl4lBdMk\""`,
+		},
+		{
+			name:  "nolint in a plan that skips all checks",
+			api:   "/atlas:nolint destructive",
+			plan:  plan("pr-1-Rl4lBdMk", "-- atlas:nolint\n\n"+alter),
+			calls: []string{"list", "lint"},
+		},
+		{
+			name:   "nolint without arguments in a plan with nolint arguments",
+			api:    "/atlas:nolint",
+			plan:   plan("pr-1-Rl4lBdMk", "-- atlas:nolint destructive\n\n"+alter),
+			pulled: strings.Replace(pulled, "  -- Modify", "  -- atlas:nolint destructive\n\n  -- Modify", 1),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint\n-- atlas:nolint destructive\n\n" + alter,
+		},
+		{
+			name:   "nolint with and without arguments",
+			api:    "/atlas:nolint destructive\n/atlas:nolint\n/atlas:nolint",
+			plan:   plan("pr-1-Rl4lBdMk", alter),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint\n\n" + alter,
+		},
+		{
+			name:   "nolint of the first statement, not of the plan",
+			api:    "/atlas:nolint DS103",
+			plan:   plan("pr-1-Rl4lBdMk", "-- atlas:nolint DS103\n"+alter),
+			pulled: strings.Replace(pulled, "  -- Modify", "  -- atlas:nolint DS103\n  -- Modify", 1),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint DS103\n\n-- atlas:nolint DS103\n" + alter,
+		},
+		{
+			name:   "plan changed since it was listed",
+			api:    "/atlas:nolint destructive",
+			plan:   plan("pr-1-Rl4lBdMk", alter),
+			pulled: strings.Replace(pulled, "  SQL\n", "  -- Added by a reviewer\n  SELECT 1;\n  SQL\n", 1),
+			calls:  []string{"list", "pull"},
+			err:    `failed to add directives to the schema plan "pr-1-Rl4lBdMk": the migration of the plan changed since it was listed, or does not pull as it is, for example, with Unicode text that is not in NFC form: run the action again, and if it fails again, delete the plan, which drops the edits made to it, and run the action again`,
+		},
+		{
+			name:   "plan without a final newline, that the pull adds",
+			api:    "/atlas:nolint destructive",
+			plan:   plan("pr-1-Rl4lBdMk", strings.TrimSuffix(alter, "\n")),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint destructive\n\n" + strings.TrimSuffix(alter, "\n"),
+		},
+		{
+			name:   "plan with Unicode text not in NFC form",
+			api:    "/atlas:nolint destructive",
+			plan:   plan("pr-1-Rl4lBdMk", alter+"SELECT 'Cafe\u0301';\n"),
+			pulled: strings.Replace(pulled, "  SQL\n", "  SELECT 'Cafe\u0301';\n  SQL\n", 1),
+			calls:  []string{"list", "pull"},
+			err:    `failed to add directives to the schema plan "pr-1-Rl4lBdMk": the migration of the plan changed since it was listed, or does not pull as it is, for example, with Unicode text that is not in NFC form: run the action again, and if it fails again, delete the plan, which drops the edits made to it, and run the action again`,
 		},
 		{
 			name:  "directive Atlas reads after other text",
@@ -3745,7 +3862,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			api:   "/atlas:nolint destructive",
 			plan:  plan("pr-12-Rl4lBdMk", alter),
 			calls: []string{"list", "lint"},
-			log:   `level=WARN msg="The schema plan \"pr-12-Rl4lBdMk\" for this change was not created by this pull request, and does not have the directives [\"atlas:nolint destructive\"] of its description, so they do not apply: to apply them, delete the plan (atlas schema plan rm --url atlas://atlas-action/plans/pr-12-Rl4lBdMk), or add them to it, and run the action again"`,
+			log:   `level=WARN msg="The schema plan \"pr-12-Rl4lBdMk\" for this change was not created by this pull request, so the directives [\"atlas:nolint destructive\"] of its description are not added to it: to apply them, delete the plan (atlas schema plan rm --url atlas://atlas-action/plans/pr-12-Rl4lBdMk), or add them to it, and run the action again"`,
 		},
 		{
 			name:  "plan of the pull request, other than the name input",
@@ -3780,6 +3897,18 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			pushed: "-- atlas:nolint destructive\n\n" + alter,
 		},
 		{
+			name:    "plan created with the directives Atlas takes, each once",
+			api:     "/atlas:nolint destructive\n/atlas:nolint\n/atlas:txmode none\n/atlas:txmode none",
+			calls:   []string{"list", "plan"},
+			created: []string{"atlas:nolint", "atlas:txmode none"},
+		},
+		{
+			name:    "plan created with nolint arguments, each once",
+			api:     "/atlas:nolint DS102  destructive\n/atlas:nolint destructive",
+			calls:   []string{"list", "plan"},
+			created: []string{"atlas:nolint DS102 destructive"},
+		},
+		{
 			name:  "no pull request",
 			noPR:  true,
 			plan:  plan("ref-commit-i-Rl4lBdMk", "-- atlas:nolint destructive\n\n"+alter),
@@ -3788,13 +3917,22 @@ func TestSchemaPlanDirectives(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var (
-				calls  []string
-				pushed []byte
-				out    = &bytes.Buffer{}
-				m      = &mockAtlas{
+				calls   []string
+				created []string
+				pushed  []byte
+				out     = &bytes.Buffer{}
+				m       = &mockAtlas{
 					schemaPlanList: func(_ context.Context, p *atlasexec.SchemaPlanListParams) ([]atlasexec.SchemaPlanFile, error) {
 						calls = append(calls, "list")
+						if tt.plan.Name == "" {
+							return nil, nil
+						}
 						return []atlasexec.SchemaPlanFile{tt.plan}, nil
+					},
+					schemaPlan: func(_ context.Context, p *atlasexec.SchemaPlanParams) (*atlasexec.SchemaPlan, error) {
+						calls = append(calls, "plan")
+						created = p.Directives
+						return &atlasexec.SchemaPlan{File: &atlasexec.SchemaPlanFile{Name: "pr-1-Rl4lBdMk", URL: "atlas://atlas-action/plans/pr-1-Rl4lBdMk", Status: "PENDING"}, Lint: &atlasexec.SummaryReport{}}, nil
 					},
 					schemaPlanPull: func(_ context.Context, p *atlasexec.SchemaPlanPullParams) (string, error) {
 						calls = append(calls, "pull")
@@ -3868,6 +4006,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tt.calls, calls)
+			require.Equal(t, tt.created, created)
 			require.Contains(t, out.String(), tt.log)
 			if tt.pushed == "" {
 				require.Nil(t, pushed)

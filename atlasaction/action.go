@@ -1331,9 +1331,13 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 	}
 	// Create the SCM client once, if needed: some CI setups have none, and a run without changes needs none.
 	scmClient := sync.OnceValues(tc.SCMClient)
+	// The directives Atlas takes, each once.
+	directives, err := planDirectives("", a.pullRequestDirectives(ctx, tc, scmClient))
+	if err != nil {
+		return err
+	}
 	var (
 		plan       *atlasexec.SchemaPlan
-		directives = a.pullRequestDirectives(ctx, tc, scmClient)
 		name       = a.GetInput("name")
 		nameFormat string
 	)
@@ -1366,17 +1370,19 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 		f := planFiles[0]
 		// Atlas adds the directives to a plan when it creates it. The plan may have been created before they were
 		// added to the description, as users do once the check fails, or by another pull request with the same change.
-		if missing := missingDirectives(f.Migration, directives); len(missing) > 0 {
-			// Only the plan this pull request creates, by the name input or by the pull request name format, is edited.
-			// The plan of another pull request may still be in use by it, so it is linted as it is.
-			m := rePRPlan.FindStringSubmatch(f.Name)
-			if f.Name != name && (name != "" || m == nil || m[1] != strconv.Itoa(tc.PullRequest.Number)) {
-				a.Warningf("The schema plan %q for this change was not created by this pull request, and does not have the directives %q of its description, so they do not apply: to apply them, delete the plan (atlas schema plan rm --url %s), or add them to it, and run the action again", f.Name, missing, f.URL)
-			} else {
-				a.Infof("Adding the directives %q of the pull request description to the schema plan %q", missing, f.Name)
-				if err := a.addSchemaPlanDirectives(ctx, params, f.URL, missing); err != nil {
-					return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
-				}
+		// Only the plan this pull request creates, by the name input or by the pull request name format, is edited.
+		// The plan of another pull request may still be in use by it, so it is linted as it is.
+		m := rePRPlan.FindStringSubmatch(f.Name)
+		switch add, err := planDirectives(f.Migration, directives); {
+		case err == nil && len(add) == 0:
+		case f.Name != name && (name != "" || m == nil || m[1] != strconv.Itoa(tc.PullRequest.Number)):
+			a.Warningf("The schema plan %q for this change was not created by this pull request, so the directives %q of its description are not added to it: to apply them, delete the plan (atlas schema plan rm --url %s), or add them to it, and run the action again", f.Name, directives, f.URL)
+		case err != nil:
+			return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
+		default:
+			a.Infof("Adding the directives %q of the pull request description to the schema plan %q", add, f.Name)
+			if err := a.addSchemaPlanDirectives(ctx, params, f, directives); err != nil {
+				return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
 			}
 		}
 		a.Infof("Schema plan already exists, linting the plan %q", f.Name)
@@ -1492,42 +1498,68 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 	return ds
 }
 
-// missingDirectives returns the directives, in their order, that the migration does not have as Atlas reads them.
-func missingDirectives(migration string, ds []string) (missing []string) {
+// planDirectives returns the directives to add to the migration, in their order, for it to have the ones of the pull
+// request description as Atlas reads them, or an error if Atlas cannot take them with the ones it has. Atlas takes one
+// txmode, and all nolint directives together: a nolint without arguments skips all checks, and a nolint with
+// arguments skips the analyzers and checks it names. So a nolint is added only with the arguments the migration does
+// not have, and not at all if the migration skips all checks.
+func planDirectives(migration string, ds []string) (add []string, err error) {
 	var (
-		f    = migrate.NewLocalFile("plan.sql", []byte(migration))
-		seen = make(map[string]bool)
+		f       = migrate.NewLocalFile("plan.sql", []byte(migration))
+		txmodes = f.Directive("txmode")
+		nolints = f.Directive("nolint")
+		all     = slices.Contains(nolints, "") || slices.Contains(ds, "atlas:nolint")
+		skipped = make(map[string]bool)
+		txmode  string // The txmode of the description.
 	)
-	for _, d := range ds {
-		m := reDirective.FindStringSubmatch(d)
-		if m == nil {
-			continue // Not a directive of a pull request description.
-		}
-		args := strings.Join(strings.Fields(m[2]), " ")
-		has := slices.ContainsFunc(f.Directive(m[1]), func(a string) bool {
-			return strings.Join(strings.Fields(a), " ") == args
-		})
-		if k := m[1] + " " + args; !has && !seen[k] {
-			seen[k] = true
-			missing = append(missing, d)
+	for _, d := range nolints {
+		for a := range strings.FieldsSeq(d) {
+			skipped[a] = true
 		}
 	}
-	return missing
+	for _, d := range ds {
+		if !isDirective(d) {
+			continue
+		}
+		m := reDirective.FindStringSubmatch(d)
+		args := strings.Fields(m[2])
+		switch {
+		case m[1] == "txmode" && len(txmodes) > 0 && txmodes[0] != args[0]:
+			return nil, fmt.Errorf("the plan has the directive %q, other than %q of the pull request description: change it in the plan, or delete the plan, and run the action again", "atlas:txmode "+txmodes[0], d)
+		case m[1] == "txmode" && txmode != "" && txmode != args[0]:
+			return nil, fmt.Errorf("the pull request description has the directives %q and %q, and Atlas takes one txmode", "atlas:txmode "+txmode, d)
+		case m[1] == "txmode" && len(txmodes) == 0 && txmode == "":
+			txmode = args[0]
+			add = append(add, "atlas:txmode "+txmode)
+		case m[1] == "nolint" && len(args) == 0 && !slices.Contains(nolints, "") && !slices.Contains(add, "atlas:nolint"):
+			add = append(add, "atlas:nolint")
+		case m[1] == "nolint" && !all:
+			args = slices.DeleteFunc(args, func(a string) bool {
+				s := skipped[a]
+				skipped[a] = true
+				return s
+			})
+			if len(args) > 0 {
+				add = append(add, "atlas:nolint "+strings.Join(args, " "))
+			}
+		}
+	}
+	return add, nil
 }
 
 // addSchemaPlanDirectives adds the directives to the migration of the schema plan in the registry. As Atlas documents
 // editing a plan, it pulls the plan file, edits its migration and pushes it back, keeping the other edits of the plan.
-func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.SchemaPlanListParams, planURL string, ds []string) error {
+func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.SchemaPlanListParams, f atlasexec.SchemaPlanFile, ds []string) error {
 	pf, err := a.Atlas.SchemaPlanPull(ctx, &atlasexec.SchemaPlanPullParams{
 		ConfigURL: p.ConfigURL,
 		Env:       p.Env,
 		Vars:      p.Vars,
-		URL:       planURL,
+		URL:       f.URL,
 	})
 	if err != nil {
 		return err
 	}
-	b, err := addPlanDirectives([]byte(pf), ds)
+	b, err := addPlanDirectives([]byte(pf), f.Migration, ds)
 	if err != nil || b == nil {
 		return err
 	}
@@ -1559,9 +1591,9 @@ func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.Sche
 	return err
 }
 
-// addPlanDirectives returns the schema plan file with the directives its migration does not have added to the top of
-// the migration, or nil if it has them all.
-func addPlanDirectives(pf []byte, ds []string) ([]byte, error) {
+// addPlanDirectives returns the pulled schema plan file with the directives its migration does not have added to the
+// top of the migration, or nil if it has them all. The listed migration is the one of the plan in the registry.
+func addPlanDirectives(pf []byte, listed string, ds []string) ([]byte, error) {
 	// The decoder reads the migration, and the writer edits it in the file, keeping the rest of the file as is.
 	var spec struct {
 		Plan struct {
@@ -1578,18 +1610,16 @@ func addPlanDirectives(pf []byte, ds []string) ([]byte, error) {
 		return nil, diags
 	}
 	// The plan may have changed since it was listed, for example by another run that added the directives.
-	if ds = missingDirectives(spec.Plan.Migration, ds); len(ds) == 0 {
-		return nil, nil
+	ds, err := planDirectives(spec.Plan.Migration, ds)
+	if err != nil || len(ds) == 0 {
+		return nil, err
 	}
-	m := migrate.NewLocalFile("plan.sql", []byte(spec.Plan.Migration))
-	for _, d := range ds {
-		// Atlas takes one value of a directive like txmode, and fails on a file with two. Only nolint takes many.
-		if n := reDirective.FindStringSubmatch(d); n[1] != "nolint" {
-			if vs := m.Directive(n[1]); len(vs) > 0 {
-				return nil, fmt.Errorf("the plan has the directive %q, other than %q of the pull request description: change it in the plan, or delete the plan, and run the action again", strings.TrimSpace("atlas:"+n[1]+" "+vs[0]), d)
-			}
-		}
+	// The pushed migration is the one in the registry with the directives on top, if the pull has it. Atlas pulls it
+	// in a heredoc, which ends with a newline, and Unicode text in NFC form: such a migration does not pull as it is.
+	if spec.Plan.Migration != listed && spec.Plan.Migration != listed+"\n" {
+		return nil, errors.New("the migration of the plan changed since it was listed, or does not pull as it is, for example, with Unicode text that is not in NFC form: run the action again, and if it fails again, delete the plan, which drops the edits made to it, and run the action again")
 	}
+	m := migrate.NewLocalFile("plan.sql", []byte(listed))
 	// Each directive is added on top of the file.
 	for _, d := range slices.Backward(ds) {
 		m.AddDirective(strings.TrimPrefix(d, "atlas:")) // The name of the directive, followed by its arguments.
