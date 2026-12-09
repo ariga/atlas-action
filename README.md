@@ -971,9 +971,17 @@ pull request already exists, the next run, or a re-run, adds the directives it d
 the action reads the description through the API, as a re-run on GitHub Actions replays the event that started the run,
 and other CI platforms do not provide the description. If the API cannot be read, for example without the
 `pull-requests: read` permission, it uses the description the CI provided, if any. Directives are only added: removing
-one from the description does not remove it from the plan. The plan of another pull request with the same change is linted as it
-is, with a warning, and a directive with another value than the plan's, such as another `txmode`, fails the run. A line
-with a control character is not a directive.
+one from the description does not remove it from the plan. The plan of another pull request with the same change is
+linted as it is, with a warning, and a directive with another value than the plan's, such as another `txmode`, fails
+the run. A line with a control character is not a directive.
+
+Runs of the same pull request that overlap can each edit the plan, and the last edit wins. To run them one at a time,
+set a `concurrency` group per pull request on the job:
+
+```yaml
+concurrency:
+  group: atlas-schema-plan-${{ github.event.pull_request.number }}
+```
 
 #### Inputs
 
