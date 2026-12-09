@@ -319,7 +319,7 @@ func (p *PullRequest) AtlasDirectives() (ds, ignored []string) {
 	for l := range strings.SplitSeq(p.Body, "\n") {
 		switch l = strings.TrimSpace(l); {
 		case !strings.HasPrefix(l, "/atlas:"):
-		case isDirective(l[1:]):
+		case reDirective.MatchString(l[1:]):
 			ds = append(ds, l[1:])
 		default:
 			ignored = append(ignored, l)
@@ -328,24 +328,9 @@ func (p *PullRequest) AtlasDirectives() (ds, ignored []string) {
 	return ds, ignored
 }
 
-// reDirective matches the directives taken from a pull request description, and their arguments: nolint with analyzer
-// names or check codes, and txmode.
-var reDirective = regexp.MustCompile(`^atlas:(nolint|txmode)((?: +\w+)*)$`)
-
-// isDirective reports whether the directive is taken from a pull request description, and Atlas reads it as such.
-func isDirective(d string) bool {
-	m := reDirective.FindStringSubmatch(d)
-	if m == nil {
-		return false
-	}
-	args := strings.Fields(m[2])
-	// Atlas takes a single txmode of a file, none or file.
-	if m[1] == "txmode" && (len(args) != 1 || args[0] != "none" && args[0] != "file") {
-		return false
-	}
-	vs := migrate.NewLocalFile("directive.sql", []byte("-- "+d+"\n\n")).Directive(m[1])
-	return len(vs) == 1 && slices.Equal(strings.Fields(vs[0]), args)
-}
+// reDirective matches the directives taken from a pull request description: nolint, optionally followed by analyzer
+// names or check codes, and txmode none or file. As they have only word characters, Atlas reads them the same way.
+var reDirective = regexp.MustCompile(`^atlas:(?:nolint(?: +\w+)*|txmode +(?:none|file))$`)
 
 // New creates a new Actions based on the environment.
 func New(opts ...Option) (*Actions, error) {
@@ -1381,7 +1366,7 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 			return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
 		default:
 			a.Infof("Adding the directives %q of the pull request description to the schema plan %q", add, f.Name)
-			if err := a.addSchemaPlanDirectives(ctx, params, f, directives); err != nil {
+			if err := a.addSchemaPlanDirectives(ctx, params, f, add); err != nil {
 				return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
 			}
 		}
@@ -1481,13 +1466,11 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 	if tc.SCMType == atlasexec.SCMTypeGithub && tc.SCMClient != nil {
 		c, err := scmClient()
 		if err == nil {
-			var p *PullRequest
-			if p, err = c.PullRequest(ctx, tc.PullRequest.Number); err == nil {
-				pr = p
-			}
+			pr, err = c.PullRequest(ctx, tc.PullRequest.Number)
 		}
 		if err != nil {
 			a.Warningf("Failed to read the pull request description, using the one the CI provided: %v", err)
+			pr = tc.PullRequest
 		}
 	}
 	ds, ignored := pr.AtlasDirectives()
@@ -1498,51 +1481,39 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 	return ds
 }
 
-// planDirectives returns the directives to add to the migration, in their order, for it to have the ones of the pull
-// request description as Atlas reads them, or an error if Atlas cannot take them with the ones it has. Atlas takes one
-// txmode, and all nolint directives together: a nolint without arguments skips all checks, and a nolint with
-// arguments skips the analyzers and checks it names. So a nolint is added only with the arguments the migration does
-// not have, and not at all if the migration skips all checks.
-func planDirectives(migration string, ds []string) (add []string, err error) {
+// planDirectives returns the directives to add to the migration for it to have the ones of the pull request
+// description, as Atlas reads them. Atlas takes one txmode, and the nolint directives of a file together: one without
+// arguments skips all checks, and the others skip the analyzers and checks they name.
+func planDirectives(migration string, ds []string) ([]string, error) {
 	var (
-		f       = migrate.NewLocalFile("plan.sql", []byte(migration))
-		txmodes = f.Directive("txmode")
-		nolints = f.Directive("nolint")
-		all     = slices.Contains(nolints, "") || slices.Contains(ds, "atlas:nolint")
-		skipped = make(map[string]bool)
-		txmode  string // The txmode of the description.
+		add, missing []string
+		f            = migrate.NewLocalFile("plan.sql", []byte(migration))
+		txmode       = f.Directive("txmode")
+		nolint       = f.Directive("nolint")
+		all          = slices.Contains(nolint, "")
+		skipped      = strings.Fields(strings.Join(nolint, " "))
 	)
-	for _, d := range nolints {
-		for a := range strings.FieldsSeq(d) {
-			skipped[a] = true
-		}
-	}
 	for _, d := range ds {
-		if !isDirective(d) {
-			continue
-		}
-		m := reDirective.FindStringSubmatch(d)
-		args := strings.Fields(m[2])
-		switch {
-		case m[1] == "txmode" && len(txmodes) > 0 && txmodes[0] != args[0]:
-			return nil, fmt.Errorf("the plan has the directive %q, other than %q of the pull request description: change it in the plan, or delete the plan, and run the action again", "atlas:txmode "+txmodes[0], d)
-		case m[1] == "txmode" && txmode != "" && txmode != args[0]:
-			return nil, fmt.Errorf("the pull request description has the directives %q and %q, and Atlas takes one txmode", "atlas:txmode "+txmode, d)
-		case m[1] == "txmode" && len(txmodes) == 0 && txmode == "":
-			txmode = args[0]
-			add = append(add, "atlas:txmode "+txmode)
-		case m[1] == "nolint" && len(args) == 0 && !slices.Contains(nolints, "") && !slices.Contains(add, "atlas:nolint"):
+		switch fs := strings.Fields(d); {
+		case fs[0] == "atlas:txmode" && len(txmode) == 0:
+			txmode = fs[1:]
+			add = append(add, "atlas:txmode "+fs[1])
+		case fs[0] == "atlas:txmode" && txmode[0] != fs[1]:
+			return nil, fmt.Errorf("the directive %q of the pull request description conflicts with %q, and Atlas takes one txmode: remove one from the description, or, if the other is in the plan, change it there or delete the plan, and run the action again", d, "atlas:txmode "+txmode[0])
+		case fs[0] == "atlas:nolint" && len(fs) == 1 && !all:
+			all = true
 			add = append(add, "atlas:nolint")
-		case m[1] == "nolint" && !all:
-			args = slices.DeleteFunc(args, func(a string) bool {
-				s := skipped[a]
-				skipped[a] = true
-				return s
-			})
-			if len(args) > 0 {
-				add = append(add, "atlas:nolint "+strings.Join(args, " "))
+		case fs[0] == "atlas:nolint":
+			for _, n := range fs[1:] {
+				if !slices.Contains(skipped, n) {
+					skipped = append(skipped, n)
+					missing = append(missing, n)
+				}
 			}
 		}
+	}
+	if len(missing) > 0 && !all {
+		add = append(add, "atlas:nolint "+strings.Join(missing, " "))
 	}
 	return add, nil
 }
@@ -1560,7 +1531,7 @@ func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.Sche
 		return err
 	}
 	b, err := addPlanDirectives([]byte(pf), f.Migration, ds)
-	if err != nil || b == nil {
+	if err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "atlas-plan-")
@@ -1591,8 +1562,8 @@ func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.Sche
 	return err
 }
 
-// addPlanDirectives returns the pulled schema plan file with the directives its migration does not have added to the
-// top of the migration, or nil if it has them all. The listed migration is the one of the plan in the registry.
+// addPlanDirectives returns the pulled schema plan file with the directives added to the top of its migration. The
+// listed migration is the one of the plan in the registry.
 func addPlanDirectives(pf []byte, listed string, ds []string) ([]byte, error) {
 	// The decoder reads the migration, and the writer edits it in the file, keeping the rest of the file as is.
 	var spec struct {
@@ -1605,19 +1576,15 @@ func addPlanDirectives(pf []byte, listed string, ds []string) ([]byte, error) {
 	if err := hclsimple.Decode("plan.hcl", pf, nil, &spec); err != nil {
 		return nil, err
 	}
+	// The pushed migration is the listed one with the directives on top, so the pulled one must be the same. The plan
+	// may have changed since it was listed, and Atlas pulls a migration in a heredoc, which ends with a newline, and
+	// its Unicode text in NFC form.
+	if m := spec.Plan.Migration; m != listed && m != listed+"\n" {
+		return nil, errors.New("the migration of the plan changed since it was listed, or does not pull as it is, for example, with Unicode text that is not in NFC form: run the action again, and if it fails again, delete the plan, which drops the edits made to it, and run the action again")
+	}
 	wf, diags := hclwrite.ParseConfig(pf, "", hcl.InitialPos)
 	if diags.HasErrors() {
 		return nil, diags
-	}
-	// The plan may have changed since it was listed, for example by another run that added the directives.
-	ds, err := planDirectives(spec.Plan.Migration, ds)
-	if err != nil || len(ds) == 0 {
-		return nil, err
-	}
-	// The pushed migration is the one in the registry with the directives on top, if the pull has it. Atlas pulls it
-	// in a heredoc, which ends with a newline, and Unicode text in NFC form: such a migration does not pull as it is.
-	if spec.Plan.Migration != listed && spec.Plan.Migration != listed+"\n" {
-		return nil, errors.New("the migration of the plan changed since it was listed, or does not pull as it is, for example, with Unicode text that is not in NFC form: run the action again, and if it fails again, delete the plan, which drops the edits made to it, and run the action again")
 	}
 	m := migrate.NewLocalFile("plan.sql", []byte(listed))
 	// Each directive is added on top of the file.

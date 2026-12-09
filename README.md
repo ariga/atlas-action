@@ -979,7 +979,8 @@ as it is, with a warning. A `txmode` other than the plan's, or two `txmode` valu
 as does a plan whose migration the action cannot write back unchanged, such as one with Unicode text that is not in NFC
 form: delete such a plan, which drops the edits made to it, and run the action again to create it.
 
-Runs of the same pull request that overlap can each edit the plan, and the last edit wins. To run them one at a time,
+Runs of the same pull request that overlap can each edit the plan, and the last edit wins, or fail, as the plan changed
+while they ran. To run them one at a time,
 set a `concurrency` group per pull request on the job:
 
 ```yaml
