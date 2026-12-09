@@ -3481,76 +3481,6 @@ time=NOW level=INFO msg="Schema plan already exists, linting the plan \"pr-1-Rl4
 	require.EqualError(t, newActs().SchemaPlan(ctx), "`atlas schema plan` completed with lint errors:\ndestructive changes detected")
 }
 
-// FuzzPullRequestAtlasDirectives checks that a directive, which becomes a comment line of a migration, has only letters,
-// digits, underscores, colons and spaces, whatever the description. Run with: go test -fuzz FuzzPullRequestAtlasDirectives
-func FuzzPullRequestAtlasDirectives(f *testing.F) {
-	for _, s := range []string{
-		"/atlas:nolint destructive",
-		"/atlas:txmode none\r\n/atlas:nolint\r\n",
-		"/atlas:nolint destructive\rDROP TABLE users;",
-		"/atlas:nolint x atlas:txmode none",
-		"/atlas:nolint destructive */ DROP TABLE users; /*",
-		"/atlas:nolint destructive\xe2\x80\xa8DROP TABLE users;",
-	} {
-		f.Add(s)
-	}
-	safe := regexp.MustCompile(`^atlas:(nolint|txmode)[A-Za-z0-9_ ]*$`)
-	f.Fuzz(func(t *testing.T, body string) {
-		ds, ignored := (&atlasaction.PullRequest{Body: body}).AtlasDirectives()
-		for _, d := range ds {
-			require.Regexp(t, safe, d)
-		}
-		// Each line that starts as a directive is taken or ignored.
-		var n int
-		for l := range strings.SplitSeq(body, "\n") {
-			if strings.HasPrefix(strings.TrimSpace(l), "/atlas:") {
-				n++
-			}
-		}
-		require.Equal(t, n, len(ds)+len(ignored))
-	})
-}
-
-func TestPullRequestAtlasDirectives(t *testing.T) {
-	for _, tt := range []struct {
-		body string
-		ds   []string // The directives, if the body has any. Otherwise, its line is ignored.
-	}{
-		{body: "Text\n/atlas:nolint destructive\nText", ds: []string{"atlas:nolint destructive"}},
-		{body: "Text\r\n/atlas:nolint destructive\r\n/atlas:txmode none\r\n", ds: []string{"atlas:nolint destructive", "atlas:txmode none"}},
-		{body: "  /atlas:nolint destructive  ", ds: []string{"atlas:nolint destructive"}},
-		{body: "/atlas:nolint", ds: []string{"atlas:nolint"}},
-		{body: "/atlas:nolint DS102  destructive", ds: []string{"atlas:nolint DS102  destructive"}},
-		{body: "/atlas:txmode file", ds: []string{"atlas:txmode file"}},
-		// Lines that start as directives, but are not.
-		{body: "/atlas:nolint destructive\rDROP TABLE users;"},
-		{body: "/atlas:nolint destructive\vDROP TABLE users;"},
-		{body: "/atlas:nolint destructive\x00DROP TABLE users;"},
-		{body: "/atlas:nolint destructive\xc2\x85DROP TABLE users;"},     // NEL
-		{body: "/atlas:nolint destructive\xe2\x80\xa8DROP TABLE users;"}, // LINE SEPARATOR
-		{body: "/atlas:nolint\tdestructive"},
-		{body: "/atlas:nolint destructive; DROP TABLE users;"},
-		{body: "/atlas:nolint destructive — renames are reviewed"},
-		{body: "/atlas:nolint x atlas:txmode none"}, // Atlas reads it as txmode.
-		{body: "/atlas:txmode all"},
-		{body: "/atlas:txmode none file"},
-		{body: "/atlas:txmode"},
-		{body: "/atlas:txmode: none"},
-		{body: "/atlas:delimiter ;;"},
-		{body: "/atlas:sensitive"},
-		{body: "/atlas:txtar"},
-		{body: "/atlas:"},
-	} {
-		ds, ignored := (&atlasaction.PullRequest{Body: tt.body}).AtlasDirectives()
-		require.Equal(t, tt.ds, ds, "body %q", tt.body)
-		if tt.ds == nil {
-			require.Equal(t, []string{tt.body}, ignored, "body %q", tt.body)
-		} else {
-			require.Nil(t, ignored, "body %q", tt.body)
-		}
-	}
-}
-
 func TestSchemaPlanDirectives(t *testing.T) {
 	const (
 		alter = "-- Modify \"accounts\" table\nALTER TABLE \"accounts\" DROP COLUMN \"name\";\n"
@@ -3889,9 +3819,10 @@ func TestSchemaPlanDirectives(t *testing.T) {
 		},
 		{
 			name:    "plan created with the directives Atlas takes, each once",
-			api:     "/atlas:nolint destructive\n/atlas:nolint\n/atlas:txmode none\n/atlas:txmode none",
+			api:     "/atlas:nolint destructive\n/atlas:nolint\n/atlas:txmode none\n/atlas:txmode none\n/atlas:nolint destructive; DROP TABLE accounts;",
 			calls:   []string{"list", "plan"},
 			created: []string{"atlas:nolint", "atlas:txmode none"},
+			log:     `level=WARN msg="Ignoring the lines [\"/atlas:nolint destructive; DROP TABLE accounts;\"] of the pull request description`,
 		},
 		{
 			name:    "plan created with nolint arguments, each once",

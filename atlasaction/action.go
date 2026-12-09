@@ -304,32 +304,28 @@ type (
 	}
 )
 
-// AtlasDirectives returns the Atlas directives in the pull request body, and the other lines that start with
-// "/atlas:", which are not directives. For example:
+// AtlasDirectives returns any directives that are
+// present in the pull request body. For example:
 //
 //	/atlas:nolint destructive
-//
-// A directive becomes a comment line in the migration of the plan, so only the directives the Atlas docs list for
-// the description are taken, with plain values: any other character, such as a carriage return that some databases
-// and tools take as the end of the comment, could make the rest of the line run as a statement.
-func (p *PullRequest) AtlasDirectives() (ds, ignored []string) {
+func (p *PullRequest) AtlasDirectives() (ds []string) {
 	if p == nil {
-		return nil, nil
+		return nil
 	}
+	const prefix = "/atlas:"
 	for l := range strings.SplitSeq(p.Body, "\n") {
-		switch l = strings.TrimSpace(l); {
-		case !strings.HasPrefix(l, "/atlas:"):
-		case reDirective.MatchString(l[1:]):
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, prefix) && !strings.HasSuffix(l, prefix) {
 			ds = append(ds, l[1:])
-		default:
-			ignored = append(ignored, l)
 		}
 	}
-	return ds, ignored
+	return ds
 }
 
-// reDirective matches the directives taken from a pull request description: nolint, optionally followed by analyzer
-// names or check codes, and txmode none or file. As they have only word characters, Atlas reads them the same way.
+// reDirective matches the directives the action takes from a pull request description, as the Atlas docs list them:
+// nolint, optionally followed by analyzer names or check codes, and txmode none or file. A directive becomes a comment
+// line in the migration of the plan, so it has only word characters and spaces: any other character, such as a carriage
+// return that some databases and tools take as the end of the comment, could make the rest of the line run as a
+// statement. Atlas also reads such a line as the directive it is.
 var reDirective = regexp.MustCompile(`^atlas:(?:nolint(?: +\w+)*|txmode +(?:none|file))$`)
 
 // New creates a new Actions based on the environment.
@@ -1473,7 +1469,14 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 			pr = tc.PullRequest
 		}
 	}
-	ds, ignored := pr.AtlasDirectives()
+	var ds, ignored []string
+	for _, d := range pr.AtlasDirectives() {
+		if reDirective.MatchString(d) {
+			ds = append(ds, d)
+		} else {
+			ignored = append(ignored, "/"+d)
+		}
+	}
 	if len(ignored) > 0 {
 		// The lines are quoted, so they cannot start a command of the CI log.
 		a.Warningf("Ignoring the lines %q of the pull request description: the directives it takes are /atlas:nolint, with analyzer names or check codes, and /atlas:txmode none or file", ignored)
