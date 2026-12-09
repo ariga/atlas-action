@@ -27,14 +27,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
+	"unicode"
 
 	"ariga.io/atlas-action/atlasaction/cloud"
 	"ariga.io/atlas/atlasexec"
 	"ariga.io/atlas/sql/migrate"
 	"ariga.io/atlas/sql/sqlclient"
 	"github.com/fatih/color"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsimple"
+	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/zclconf/go-cty/cty"
 )
 
 type (
@@ -177,6 +183,10 @@ type (
 		SchemaPlanList(context.Context, *atlasexec.SchemaPlanListParams) ([]atlasexec.SchemaPlanFile, error)
 		// SchemaPlanLint runs the `schema plan lint` command.
 		SchemaPlanLint(context.Context, *atlasexec.SchemaPlanLintParams) (*atlasexec.SchemaPlan, error)
+		// SchemaPlanPull runs the `schema plan pull` command.
+		SchemaPlanPull(context.Context, *atlasexec.SchemaPlanPullParams) (string, error)
+		// SchemaPlanPush runs the `schema plan push` command.
+		SchemaPlanPush(context.Context, *atlasexec.SchemaPlanPushParams) (string, error)
 		// SchemaPlanApprove runs the `schema plan approve` command.
 		SchemaPlanApprove(context.Context, *atlasexec.SchemaPlanApproveParams) (*atlasexec.SchemaPlanApprove, error)
 		// SchemaApplySlice runs the `schema apply` command.
@@ -299,13 +309,19 @@ type (
 // present in the pull request body. For example:
 //
 //	/atlas:nolint destructive
+//
+// A directive becomes a comment line in the migration of the plan. A line with a control character, such as a
+// carriage return, is not a directive: some databases and tools end the comment there, and would run the rest of the
+// line as a statement.
 func (p *PullRequest) AtlasDirectives() (ds []string) {
 	if p == nil {
 		return nil
 	}
 	const prefix = "/atlas:"
+	// Control characters, and line and paragraph separators.
+	breaks := func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) }
 	for l := range strings.SplitSeq(p.Body, "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, prefix) && !strings.HasSuffix(l, prefix) {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, prefix) && !strings.HasSuffix(l, prefix) && !strings.ContainsFunc(l, breaks) {
 			ds = append(ds, l[1:])
 		}
 	}
@@ -1294,7 +1310,22 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("unable to get the trigger context: %w", err)
 	}
-	var plan *atlasexec.SchemaPlan
+	// Create the SCM client once, if needed: some CI setups have none, and a run without changes needs none.
+	scmClient := sync.OnceValues(tc.SCMClient)
+	var (
+		plan       *atlasexec.SchemaPlan
+		directives = a.pullRequestDirectives(ctx, tc, scmClient)
+		name       = a.GetInput("name")
+		nameFormat string
+	)
+	if name == "" {
+		const hashTmpl = `{{ printf "%.8s" (base64url .FromHash) }}`
+		if tc.PullRequest != nil {
+			nameFormat = fmt.Sprintf("pr-%d-%s", tc.PullRequest.Number, hashTmpl)
+		} else {
+			nameFormat = fmt.Sprintf("ref-%.8s-%s", tc.Commit, hashTmpl)
+		}
+	}
 	params := &atlasexec.SchemaPlanListParams{
 		ConfigURL: a.GetConfigURL(),
 		Context:   tc.GetRunContext(),
@@ -1313,7 +1344,23 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("failed to list schema plans: %w", err)
 	case len(planFiles) == 1:
-		a.Infof("Schema plan already exists, linting the plan %q", planFiles[0].Name)
+		f := planFiles[0]
+		// Atlas adds the directives to a plan when it creates it. The plan may have been created before they were
+		// added to the description, as users do once the check fails, or by another pull request with the same change.
+		if missing := missingDirectives(f.Migration, directives); len(missing) > 0 {
+			// Only the plan this pull request creates, by the name input or by the pull request name format, is edited.
+			// The plan of another pull request may still be in use by it, so it is linted as it is.
+			m := rePRPlan.FindStringSubmatch(f.Name)
+			if f.Name != name && (name != "" || m == nil || m[1] != strconv.Itoa(tc.PullRequest.Number)) {
+				a.Warningf("The schema plan %q for this change was not created by this pull request, and does not have the directives %q of its description, so they do not apply: to apply them, delete the plan (atlas schema plan rm --url %s), or add them to it, and run the action again", f.Name, missing, f.URL)
+			} else {
+				a.Infof("Adding the directives %q of the pull request description to the schema plan %q", missing, f.Name)
+				if err := a.addSchemaPlanDirectives(ctx, params, f.URL, missing); err != nil {
+					return fmt.Errorf("failed to add directives to the schema plan %q: %w", f.Name, err)
+				}
+			}
+		}
+		a.Infof("Schema plan already exists, linting the plan %q", f.Name)
 		plan, err = a.Atlas.SchemaPlanLint(ctx, &atlasexec.SchemaPlanLintParams{
 			ConfigURL: params.ConfigURL,
 			Env:       params.Env,
@@ -1326,22 +1373,12 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 			From:      params.From,
 			To:        params.To,
 			Repo:      params.Repo,
-			File:      planFiles[0].URL,
+			File:      f.URL,
 		})
 		if err != nil {
 			return fmt.Errorf("failed to get the schema plan: %w", err)
 		}
 	case len(planFiles) == 0:
-		name := a.GetInput("name")
-		nameFormat := ""
-		if name == "" {
-			const hashTmpl = `{{ printf "%.8s" (base64url .FromHash) }}`
-			if tc.PullRequest != nil {
-				nameFormat = fmt.Sprintf("pr-%d-%s", tc.PullRequest.Number, hashTmpl)
-			} else {
-				nameFormat = fmt.Sprintf("ref-%.8s-%s", tc.Commit, hashTmpl)
-			}
-		}
 		if name != "" {
 			a.Infof("Schema plan does not exist, creating a new one with name %q", name)
 		} else {
@@ -1362,7 +1399,7 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 			Name:       name,
 			NameFormat: nameFormat,
 			Pending:    true,
-			Directives: tc.PullRequest.AtlasDirectives(),
+			Directives: directives,
 		}); {
 		// The schema plan is already in sync.
 		case err != nil && strings.Contains(err.Error(), "The current state is synced with the desired state, no changes to be made"):
@@ -1385,15 +1422,18 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 	if r, ok := a.Action.(Reporter); ok {
 		r.SchemaPlan(ctx, plan)
 	}
-	c, err := tc.SCMClient()
-	if err != nil {
-		return err
-	}
-	if tc.PullRequest != nil {
-		if err = c.CommentPlan(ctx, tc, plan); err != nil {
-			// Don't fail the action if the comment fails.
-			// It may be due to the missing permissions.
-			a.Errorf("failed to comment on the pull request: %v", err)
+	// Some CI setups have no SCM client to comment with.
+	if tc.SCMClient != nil {
+		c, err := scmClient()
+		if err != nil {
+			return err
+		}
+		if tc.PullRequest != nil {
+			if err = c.CommentPlan(ctx, tc, plan); err != nil {
+				// Don't fail the action if the comment fails.
+				// It may be due to the missing permissions.
+				a.Errorf("failed to comment on the pull request: %v", err)
+			}
 		}
 	}
 	if plan.Lint != nil {
@@ -1402,6 +1442,135 @@ func (a *Actions) SchemaPlan(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// pullRequestDirectives returns the Atlas directives in the description of the pull request of the run, if any.
+func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext, scmClient func() (SCMClient, error)) []string {
+	if tc.PullRequest == nil {
+		return nil
+	}
+	// On GitHub Actions, the description comes from the event that started the run, and a re-run replays that event.
+	// Read it from the API to see the directives added since, as users add them and re-run once the check fails.
+	if a.GetType() == atlasexec.TriggerTypeGithubAction {
+		c, err := scmClient()
+		if err == nil {
+			var pr *PullRequest
+			if pr, err = c.PullRequest(ctx, tc.PullRequest.Number); err == nil {
+				return pr.AtlasDirectives()
+			}
+		}
+		a.Warningf("Failed to read the pull request description, using the one of the event that started the run: %v", err)
+	}
+	return tc.PullRequest.AtlasDirectives()
+}
+
+// reDirective matches a directive, and its arguments, as Atlas reads them.
+var reDirective = regexp.MustCompile(`^atlas:(\w+)(?: +(.+))*`)
+
+// missingDirectives returns the directives, in their order, that the migration does not have as Atlas reads them.
+func missingDirectives(migration string, ds []string) (missing []string) {
+	var (
+		f    = migrate.NewLocalFile("plan.sql", []byte(migration))
+		seen = make(map[string]bool)
+	)
+	for _, d := range ds {
+		m := reDirective.FindStringSubmatch(d)
+		if m == nil {
+			continue // Atlas does not read it.
+		}
+		args := strings.Join(strings.Fields(m[2]), " ")
+		has := slices.ContainsFunc(f.Directive(m[1]), func(a string) bool {
+			return strings.Join(strings.Fields(a), " ") == args
+		})
+		if k := m[1] + " " + args; !has && !seen[k] {
+			seen[k] = true
+			missing = append(missing, d)
+		}
+	}
+	return missing
+}
+
+// addSchemaPlanDirectives adds the directives to the migration of the schema plan in the registry. As Atlas documents
+// editing a plan, it pulls the plan file, edits its migration and pushes it back, keeping the other edits of the plan.
+func (a *Actions) addSchemaPlanDirectives(ctx context.Context, p *atlasexec.SchemaPlanListParams, planURL string, ds []string) error {
+	pf, err := a.Atlas.SchemaPlanPull(ctx, &atlasexec.SchemaPlanPullParams{
+		ConfigURL: p.ConfigURL,
+		Env:       p.Env,
+		Vars:      p.Vars,
+		URL:       planURL,
+	})
+	if err != nil {
+		return err
+	}
+	b, err := addPlanDirectives([]byte(pf), ds)
+	if err != nil || b == nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "atlas-plan-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	name := filepath.Join(dir, "plan.hcl")
+	if err := os.WriteFile(name, b, 0o600); err != nil {
+		return err
+	}
+	// The file keeps the name of the plan, so the push replaces the plan in the registry.
+	_, err = a.Atlas.SchemaPlanPush(ctx, &atlasexec.SchemaPlanPushParams{
+		ConfigURL: p.ConfigURL,
+		Env:       p.Env,
+		Vars:      p.Vars,
+		Context:   p.Context,
+		DevURL:    p.DevURL,
+		Schema:    p.Schema,
+		Include:   p.Include,
+		Exclude:   p.Exclude,
+		From:      p.From,
+		To:        p.To,
+		Repo:      p.Repo,
+		File:      "file://" + filepath.ToSlash(name),
+		Pending:   true, // Without it, the push approves the plan.
+	})
+	return err
+}
+
+// addPlanDirectives returns the schema plan file with the directives its migration does not have added to the top of
+// the migration, or nil if it has them all.
+func addPlanDirectives(pf []byte, ds []string) ([]byte, error) {
+	// The decoder reads the migration, and the writer edits it in the file, keeping the rest of the file as is.
+	var spec struct {
+		Plan struct {
+			Name      string   `hcl:"name,label"`
+			Migration string   `hcl:"migration"`
+			Rest      hcl.Body `hcl:",remain"`
+		} `hcl:"plan,block"`
+	}
+	if err := hclsimple.Decode("plan.hcl", pf, nil, &spec); err != nil {
+		return nil, err
+	}
+	wf, diags := hclwrite.ParseConfig(pf, "", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+	// The plan may have changed since it was listed, for example by another run that added the directives.
+	if ds = missingDirectives(spec.Plan.Migration, ds); len(ds) == 0 {
+		return nil, nil
+	}
+	m := migrate.NewLocalFile("plan.sql", []byte(spec.Plan.Migration))
+	for _, d := range ds {
+		// Atlas takes one value of a directive like txmode, and fails on a file with two. Only nolint takes many.
+		if n := reDirective.FindStringSubmatch(d); n[1] != "nolint" {
+			if vs := m.Directive(n[1]); len(vs) > 0 {
+				return nil, fmt.Errorf("the plan has the directive %q, other than %q of the pull request description: change it in the plan, or delete the plan, and run the action again", strings.TrimSpace("atlas:"+n[1]+" "+vs[0]), d)
+			}
+		}
+	}
+	// Each directive is added on top of the file.
+	for _, d := range slices.Backward(ds) {
+		m.AddDirective(strings.TrimPrefix(d, "atlas:")) // The name of the directive, followed by its arguments.
+	}
+	wf.Body().Blocks()[0].Body().SetAttributeValue("migration", cty.StringVal(string(m.Bytes())))
+	return wf.Bytes(), nil
 }
 
 // SchemaPlanApprove runs the GitHub Action for "ariga/atlas-action/schema/plan/approve"

@@ -964,6 +964,16 @@ summary, the comment also lists each changed object with its diff and statements
 `collapsed` or `hidden` to have reviewers see the migration script first, and `migration-script` to choose whether the
 script starts open.
 
+Directives in the pull request description, one per line, such as `/atlas:nolint destructive` or `/atlas:txmode none`,
+are added to the migration of the plan, as the
+[Atlas docs](https://atlasgo.io/declarative/plan#control-the-plan-with-pr-comments) describe. If the plan of the
+pull request already exists, the next run, or a re-run, adds the directives it does not have. On GitHub, the action reads
+the description through the API, since a re-run replays the event that started the run; without the
+`pull-requests: read` permission, it uses the description of that event. Directives are only added: removing one from
+the description does not remove it from the plan. The plan of another pull request with the same change is linted as it
+is, with a warning, and a directive with another value than the plan's, such as another `txmode`, fails the run. A line
+with a control character is not a directive.
+
 #### Inputs
 
 * `change-summary` - How the plan comment shows the change summary on GitHub. By default, the summary is open (collapsed past
