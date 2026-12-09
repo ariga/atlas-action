@@ -30,7 +30,6 @@ import (
 	"sync"
 	"text/template"
 	"time"
-	"unicode"
 
 	"ariga.io/atlas-action/atlasaction/cloud"
 	"ariga.io/atlas/atlasexec"
@@ -305,27 +304,47 @@ type (
 	}
 )
 
-// AtlasDirectives returns any directives that are
-// present in the pull request body. For example:
+// AtlasDirectives returns the Atlas directives in the pull request body, and the other lines that start with
+// "/atlas:", which are not directives. For example:
 //
 //	/atlas:nolint destructive
 //
-// A directive becomes a comment line in the migration of the plan. A line with a control character, such as a
-// carriage return, is not a directive: some databases and tools end the comment there, and would run the rest of the
-// line as a statement.
-func (p *PullRequest) AtlasDirectives() (ds []string) {
+// A directive becomes a comment line in the migration of the plan, so only the directives the Atlas docs list for
+// the description are taken, with plain values: any other character, such as a carriage return that some databases
+// and tools take as the end of the comment, could make the rest of the line run as a statement.
+func (p *PullRequest) AtlasDirectives() (ds, ignored []string) {
 	if p == nil {
-		return nil
+		return nil, nil
 	}
-	const prefix = "/atlas:"
-	// Control characters, and line and paragraph separators.
-	breaks := func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) }
 	for l := range strings.SplitSeq(p.Body, "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, prefix) && !strings.HasSuffix(l, prefix) && !strings.ContainsFunc(l, breaks) {
+		switch l = strings.TrimSpace(l); {
+		case !strings.HasPrefix(l, "/atlas:"):
+		case isDirective(l[1:]):
 			ds = append(ds, l[1:])
+		default:
+			ignored = append(ignored, l)
 		}
 	}
-	return ds
+	return ds, ignored
+}
+
+// reDirective matches the directives taken from a pull request description, and their arguments: nolint with analyzer
+// names or check codes, and txmode.
+var reDirective = regexp.MustCompile(`^atlas:(nolint|txmode)((?: +\w+)*)$`)
+
+// isDirective reports whether the directive is taken from a pull request description, and Atlas reads it as such.
+func isDirective(d string) bool {
+	m := reDirective.FindStringSubmatch(d)
+	if m == nil {
+		return false
+	}
+	args := strings.Fields(m[2])
+	// Atlas takes a single txmode of a file, none or file.
+	if m[1] == "txmode" && (len(args) != 1 || args[0] != "none" && args[0] != "file") {
+		return false
+	}
+	vs := migrate.NewLocalFile("directive.sql", []byte("-- "+d+"\n\n")).Directive(m[1])
+	return len(vs) == 1 && slices.Equal(strings.Fields(vs[0]), args)
 }
 
 // New creates a new Actions based on the environment.
@@ -1452,21 +1471,26 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 	// For a GitHub repository, read the description from the API. On GitHub Actions, the description comes from the
 	// event that started the run, and a re-run replays that event: the API has the directives added since, as users add
 	// them and re-run once the check fails. Other CI platforms do not provide the description.
+	pr := tc.PullRequest
 	if tc.SCMType == atlasexec.SCMTypeGithub && tc.SCMClient != nil {
 		c, err := scmClient()
 		if err == nil {
-			var pr *PullRequest
-			if pr, err = c.PullRequest(ctx, tc.PullRequest.Number); err == nil {
-				return pr.AtlasDirectives()
+			var p *PullRequest
+			if p, err = c.PullRequest(ctx, tc.PullRequest.Number); err == nil {
+				pr = p
 			}
 		}
-		a.Warningf("Failed to read the pull request description, using the one the CI provided: %v", err)
+		if err != nil {
+			a.Warningf("Failed to read the pull request description, using the one the CI provided: %v", err)
+		}
 	}
-	return tc.PullRequest.AtlasDirectives()
+	ds, ignored := pr.AtlasDirectives()
+	if len(ignored) > 0 {
+		// The lines are quoted, so they cannot start a command of the CI log.
+		a.Warningf("Ignoring the lines %q of the pull request description: the directives it takes are /atlas:nolint, with analyzer names or check codes, and /atlas:txmode none or file", ignored)
+	}
+	return ds
 }
-
-// reDirective matches a directive, and its arguments, as Atlas reads them.
-var reDirective = regexp.MustCompile(`^atlas:(\w+)(?: +(.+))*`)
 
 // missingDirectives returns the directives, in their order, that the migration does not have as Atlas reads them.
 func missingDirectives(migration string, ds []string) (missing []string) {
@@ -1477,7 +1501,7 @@ func missingDirectives(migration string, ds []string) (missing []string) {
 	for _, d := range ds {
 		m := reDirective.FindStringSubmatch(d)
 		if m == nil {
-			continue // Atlas does not read it.
+			continue // Not a directive of a pull request description.
 		}
 		args := strings.Join(strings.Fields(m[2]), " ")
 		has := slices.ContainsFunc(f.Directive(m[1]), func(a string) bool {

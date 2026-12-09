@@ -3436,13 +3436,13 @@ func TestSchemaPlan(t *testing.T) {
 	}, act.output, "expected output with plan URL")
 
 	// The directives are read from the pull request description the API returns, not the one of the event.
-	scm.pr = &atlasaction.PullRequest{Number: 1, Body: "Text\n/atlas:txmode: none\nText"}
+	scm.pr = &atlasaction.PullRequest{Number: 1, Body: "Text\n/atlas:txmode none\nText"}
 	planCalls = 0
 	act.resetOutputs()
 	require.NoError(t, newActs().SchemaPlan(ctx))
 	require.Equal(t, 1, planCalls, "expected a single schema plan call")
 	require.Equal(t, 2, act.summary, "Expected 2 summary")
-	require.Equal(t, []string{"atlas:txmode: none"}, planprams.Directives)
+	require.Equal(t, []string{"atlas:txmode none"}, planprams.Directives)
 	scm.pr = nil
 
 	// Existing plan
@@ -3482,20 +3482,42 @@ time=NOW level=INFO msg="Schema plan already exists, linting the plan \"pr-1-Rl4
 }
 
 func TestPullRequestAtlasDirectives(t *testing.T) {
-	for body, want := range map[string][]string{
-		"Text\n/atlas:nolint destructive\nText":                       {"atlas:nolint destructive"},
-		"Text\r\n/atlas:nolint destructive\r\n/atlas:txmode none\r\n": {"atlas:nolint destructive", "atlas:txmode none"},
-		"  /atlas:nolint destructive  ":                               {"atlas:nolint destructive"},
-		"/atlas:nolint destructive\rDROP TABLE users;":                nil,
-		"/atlas:nolint destructive\vDROP TABLE users;":                nil,
-		"/atlas:nolint destructive\x00DROP TABLE users;":              nil,
-		"/atlas:nolint destructive\xc2\x85DROP TABLE users;":          nil, // NEL
-		"/atlas:nolint destructive\xe2\x80\xa8DROP TABLE users;":      nil, // LINE SEPARATOR
-		"/atlas:nolint\tdestructive":                                  nil,
-		"/atlas:nolint destructive — renames are reviewed":            {"atlas:nolint destructive — renames are reviewed"},
-		"/atlas:": nil,
+	for _, tt := range []struct {
+		body string
+		ds   []string // The directives, if the body has any. Otherwise, its line is ignored.
+	}{
+		{body: "Text\n/atlas:nolint destructive\nText", ds: []string{"atlas:nolint destructive"}},
+		{body: "Text\r\n/atlas:nolint destructive\r\n/atlas:txmode none\r\n", ds: []string{"atlas:nolint destructive", "atlas:txmode none"}},
+		{body: "  /atlas:nolint destructive  ", ds: []string{"atlas:nolint destructive"}},
+		{body: "/atlas:nolint", ds: []string{"atlas:nolint"}},
+		{body: "/atlas:nolint DS102  destructive", ds: []string{"atlas:nolint DS102  destructive"}},
+		{body: "/atlas:txmode file", ds: []string{"atlas:txmode file"}},
+		// Lines that start as directives, but are not.
+		{body: "/atlas:nolint destructive\rDROP TABLE users;"},
+		{body: "/atlas:nolint destructive\vDROP TABLE users;"},
+		{body: "/atlas:nolint destructive\x00DROP TABLE users;"},
+		{body: "/atlas:nolint destructive\xc2\x85DROP TABLE users;"},     // NEL
+		{body: "/atlas:nolint destructive\xe2\x80\xa8DROP TABLE users;"}, // LINE SEPARATOR
+		{body: "/atlas:nolint\tdestructive"},
+		{body: "/atlas:nolint destructive; DROP TABLE users;"},
+		{body: "/atlas:nolint destructive — renames are reviewed"},
+		{body: "/atlas:nolint x atlas:txmode none"}, // Atlas reads it as txmode.
+		{body: "/atlas:txmode all"},
+		{body: "/atlas:txmode none file"},
+		{body: "/atlas:txmode"},
+		{body: "/atlas:txmode: none"},
+		{body: "/atlas:delimiter ;;"},
+		{body: "/atlas:sensitive"},
+		{body: "/atlas:txtar"},
+		{body: "/atlas:"},
 	} {
-		require.Equal(t, want, (&atlasaction.PullRequest{Body: body}).AtlasDirectives(), "body %q", body)
+		ds, ignored := (&atlasaction.PullRequest{Body: tt.body}).AtlasDirectives()
+		require.Equal(t, tt.ds, ds, "body %q", tt.body)
+		if tt.ds == nil {
+			require.Equal(t, []string{tt.body}, ignored, "body %q", tt.body)
+		} else {
+			require.Nil(t, ignored, "body %q", tt.body)
+		}
 	}
 }
 
@@ -3639,6 +3661,14 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			api:   "/atlas:nolint destructive\rCREATE TABLE injected (id int);",
 			plan:  plan("pr-1-Rl4lBdMk", alter),
 			calls: []string{"list", "lint"},
+			log:   `level=WARN msg="Ignoring the lines [\"/atlas:nolint destructive\\rCREATE TABLE injected (id int);\"] of the pull request description`,
+		},
+		{
+			name:  "line Atlas reads as another directive",
+			api:   "/atlas:nolint x atlas:txmode none",
+			plan:  plan("pr-1-Rl4lBdMk", "-- atlas:txmode file\n\n"+alter),
+			calls: []string{"list", "lint"},
+			log:   `level=WARN msg="Ignoring the lines [\"/atlas:nolint x atlas:txmode none\"] of the pull request description`,
 		},
 		{
 			name:   "directive added to the plan since it was listed",
@@ -3655,11 +3685,11 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			pushed: "-- atlas:txmode none\n-- atlas:nolint destructive\n\n" + alter,
 		},
 		{
-			name:   "directive that Atlas does not parse",
-			api:    "/atlas:txmode: none",
-			plan:   plan("pr-1-Rl4lBdMk", alter),
-			calls:  []string{"list", "pull", "push", "lint"},
-			pushed: "-- atlas:txmode: none\n\n" + alter,
+			name:  "directive that Atlas does not parse",
+			api:   "/atlas:txmode: none",
+			plan:  plan("pr-1-Rl4lBdMk", alter),
+			calls: []string{"list", "lint"},
+			log:   `level=WARN msg="Ignoring the lines [\"/atlas:txmode: none\"] of the pull request description`,
 		},
 		{
 			name:   "comments of the plan before a blank line",
