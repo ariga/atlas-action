@@ -3540,6 +3540,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 		name    string
 		input   string                   // The name input.
 		noPR    bool                     // The run is not of a pull request.
+		scm     atlasexec.SCMType        // The SCM of the repository, if not GitHub.
 		event   string                   // The description of the pull request in the event.
 		api     string                   // The description of the pull request the API returns.
 		apiErr  error                    // The error the API returns.
@@ -3698,7 +3699,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			plan:   plan("pr-1-Rl4lBdMk", alter),
 			calls:  []string{"list", "pull", "push", "lint"},
 			pushed: "-- atlas:nolint destructive\n\n" + alter,
-			log:    `level=WARN msg="Failed to read the pull request description, using the one of the event that started the run: unexpected status code 403"`,
+			log:    `level=WARN msg="Failed to read the pull request description, using the one the CI provided: unexpected status code 403"`,
 		},
 		{
 			name:   "plan of the name input",
@@ -3738,6 +3739,15 @@ func TestSchemaPlanDirectives(t *testing.T) {
 			api:   "Revert",
 			plan:  plan("pr-1-Rl4lBdMk", alter),
 			calls: []string{"list", "lint"},
+		},
+		{
+			name:   "repository not on GitHub",
+			scm:    atlasexec.SCMTypeGitlab,
+			event:  "/atlas:nolint destructive",
+			api:    "/atlas:txmode none",
+			plan:   plan("pr-1-Rl4lBdMk", alter),
+			calls:  []string{"list", "pull", "push", "lint"},
+			pushed: "-- atlas:nolint destructive\n\n" + alter,
 		},
 		{
 			name:  "no pull request",
@@ -3784,7 +3794,7 @@ func TestSchemaPlanDirectives(t *testing.T) {
 					},
 				}
 				tc = &atlasaction.TriggerContext{
-					SCMType: atlasexec.SCMTypeGithub,
+					SCMType: cmp.Or(tt.scm, atlasexec.SCMTypeGithub),
 					SCMClient: func() (atlasaction.SCMClient, error) {
 						return &mockSCM{pr: &atlasaction.PullRequest{Number: 1, Body: tt.api}, prErr: tt.apiErr}, nil
 					},

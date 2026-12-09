@@ -1449,9 +1449,10 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 	if tc.PullRequest == nil {
 		return nil
 	}
-	// On GitHub Actions, the description comes from the event that started the run, and a re-run replays that event.
-	// Read it from the API to see the directives added since, as users add them and re-run once the check fails.
-	if a.GetType() == atlasexec.TriggerTypeGithubAction {
+	// For a GitHub repository, read the description from the API. On GitHub Actions, the description comes from the
+	// event that started the run, and a re-run replays that event: the API has the directives added since, as users add
+	// them and re-run once the check fails. Other CI platforms do not provide the description.
+	if tc.SCMType == atlasexec.SCMTypeGithub && tc.SCMClient != nil {
 		c, err := scmClient()
 		if err == nil {
 			var pr *PullRequest
@@ -1459,7 +1460,7 @@ func (a *Actions) pullRequestDirectives(ctx context.Context, tc *TriggerContext,
 				return pr.AtlasDirectives()
 			}
 		}
-		a.Warningf("Failed to read the pull request description, using the one of the event that started the run: %v", err)
+		a.Warningf("Failed to read the pull request description, using the one the CI provided: %v", err)
 	}
 	return tc.PullRequest.AtlasDirectives()
 }

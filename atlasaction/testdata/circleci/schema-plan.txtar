@@ -1,0 +1,21 @@
+# CircleCI does not provide the pull request description: the directives come from the GitHub API.
+env ATLAS_PATH=$MOCK_ATLAS TEST_BATCH=./schema-plan
+env CIRCLE_PROJECT_REPONAME=atlas-orb CIRCLE_SHA1=1234567890 CIRCLE_BRANCH=master
+env GITHUB_TOKEN=foo GITHUB_REPOSITORY=foo/bar
+env ATLAS_INPUT_ENV=test
+
+atlas-action --action=schema/plan
+output output.sh
+
+-- schema-plan/1/args --
+schema plan list --format {{ json . }} --env test --context {"repo":"foo/bar","branch":"master","commit":"1234567890","url":"https://github.com/foo/bar/pull/1","scmType":"GITHUB"} --pending --auto-approve
+-- schema-plan/1/stdout --
+[]
+-- schema-plan/2/args --
+schema plan --format {{ json . }} --env test --context {"repo":"foo/bar","branch":"master","commit":"1234567890","url":"https://github.com/foo/bar/pull/1","scmType":"GITHUB"} --name-format pr-1-{{ printf "%.8s" (base64url .FromHash) }} --pending --auto-approve --directive "atlas:nolint destructive"
+-- schema-plan/2/stdout --
+{"Repo":"app","Lint":{"Files":[{"Name":"pr-1-Rl4lBdMk.sql","Text":"ALTER TABLE t DROP COLUMN c;"}]},"File":{"Name":"pr-1-Rl4lBdMk","URL":"atlas://app/plans/pr-1-Rl4lBdMk","Link":"https://test.atlasgo.cloud/plans/pr-1-Rl4lBdMk","Status":"PENDING"}}
+-- output.sh --
+export ATLAS_OUTPUT_SCHEMA_PLAN_LINK='https://test.atlasgo.cloud/plans/pr-1-Rl4lBdMk'
+export ATLAS_OUTPUT_SCHEMA_PLAN_PLAN='atlas://app/plans/pr-1-Rl4lBdMk'
+export ATLAS_OUTPUT_SCHEMA_PLAN_STATUS='PENDING'
