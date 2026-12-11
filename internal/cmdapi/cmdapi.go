@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 
 	"ariga.io/atlas-action/atlasaction"
 	"ariga.io/atlas-action/atlasaction/cloud"
@@ -29,7 +30,13 @@ func Main(ctx context.Context, version, commit string) int {
 	act, err := atlasaction.New(
 		atlasaction.WithAtlasPath(atlasPath),
 		atlasaction.WithCloudClient(cloud.New),
-		atlasaction.WithCmdExecutor(exec.CommandContext),
+		atlasaction.WithCmdExecutor(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+			cmd := exec.CommandContext(ctx, name, args...)
+			// As atlasexec does for atlas: ask a cancelled command (git) to stop, so it
+			// can remove its lock files, instead of killing it.
+			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+			return cmd
+		}),
 		atlasaction.WithVersion(version),
 	)
 	if err != nil {

@@ -87,13 +87,22 @@ try {
   console.error("##[error]OS currently is not supported.");
   process.exit(1);
 }
-const { status, error } = childProcess.spawnSync(bin, ["--action", action], {
+const child = childProcess.spawn(bin, ["--action", action], {
   stdio: "inherit"
 });
-if (status !== 0 || error) {
-  if (error) {
-    console.log("##[error]" + error);
+// On cancellation, the agent signals only this process. Pass the signal on,
+// so atlas-action can stop atlas and report before it exits. Listening also
+// keeps node from exiting on the signal before atlas-action does.
+process.on("SIGINT", () => child.kill("SIGINT"));
+process.on("SIGTERM", () => child.kill("SIGTERM"));
+const done = (status, error) => {
+  if (status !== 0 || error) {
+    if (error) {
+      console.log("##[error]" + error);
+    }
+    // Always exit with an error code to fail the action
+    process.exit(status || 1);
   }
-  // Always exit with an error code to fail the action
-  process.exit(status || 1);
-}
+};
+child.on("error", error => done(null, error));
+child.on("close", status => done(status));

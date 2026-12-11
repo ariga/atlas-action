@@ -68,8 +68,17 @@ module.exports = async function run(action) {
     }
     core.addPath(binDir);
   }
-  const { status, error } = childProcess.spawnSync(bin, ["--action", action], {
+  const child = childProcess.spawn(bin, ["--action", action], {
     stdio: "inherit"
+  });
+  // On cancellation, the runner signals only this process. Pass the signal on,
+  // so atlas-action can stop atlas and report before it exits. Listening also
+  // keeps node from exiting on the signal before atlas-action does.
+  process.on("SIGINT", () => child.kill("SIGINT"));
+  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  const { status, error } = await new Promise(resolve => {
+    child.on("error", error => resolve({ status: null, error }));
+    child.on("close", status => resolve({ status }));
   });
   if (status !== 0 || error) {
     core.error(error);

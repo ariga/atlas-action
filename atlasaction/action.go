@@ -611,7 +611,7 @@ func (a *Actions) MigrateDown(ctx context.Context) (err error) {
 	}
 	var run *atlasexec.MigrateDown
 	printed := false
-	if err := a.waitingForApproval(func() (bool, error) {
+	if err := a.waitingForApproval(ctx, func() (bool, error) {
 		run, err = a.Atlas.MigrateDown(ctx, params)
 		if err != nil {
 			a.SetOutput("error", err.Error())
@@ -1564,7 +1564,7 @@ func (a *Actions) schemaApplyWithApproval(ctx context.Context) ([]*atlasexec.Sch
 			printed bool
 		)
 		a.SetOutput("plan", f.URL)
-		err := a.waitingForApproval(func() (bool, error) {
+		err := a.waitingForApproval(ctx, func() (bool, error) {
 			plans, err := a.Atlas.SchemaPlanList(ctx, a.schemaPlanListParams(
 				func(p *atlasexec.SchemaPlanListParams) {
 					p.From = a.GetArrayInput("url")
@@ -2092,8 +2092,9 @@ func (a *Actions) cloudClient(ctx context.Context, tokenInput string) (CloudClie
 // ErrApprovalTimeout is returned when the timeout is exceeded in the approval process.
 var ErrApprovalTimeout = errors.New("approval process timed out")
 
-// waitingForApproval waits for the plan to be approved.
-func (a *Actions) waitingForApproval(isStop func() (bool, error)) error {
+// waitingForApproval waits for the plan to be approved. It returns ctx.Err() if
+// the context is done while waiting, e.g., when the CI job is cancelled.
+func (a *Actions) waitingForApproval(ctx context.Context, isStop func() (bool, error)) error {
 	// Based on the retry configuration values, retry the action if there is an error.
 	var (
 		interval = a.GetDurationInput("wait-interval")
@@ -2113,7 +2114,11 @@ func (a *Actions) waitingForApproval(isStop func() (bool, error)) error {
 		if time.Since(started) >= timeout {
 			return ErrApprovalTimeout
 		}
-		time.Sleep(interval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
 	}
 	return nil
 }

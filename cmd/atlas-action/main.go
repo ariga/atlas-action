@@ -7,6 +7,8 @@ package main
 import (
 	"context"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"ariga.io/atlas-action/internal/cmdapi"
 )
@@ -21,5 +23,11 @@ var (
 )
 
 func main() {
-	os.Exit(cmdapi.Main(context.Background(), version, commit))
+	// Cancel the context on the first SIGINT or SIGTERM: atlasexec then asks the running
+	// atlas command to stop, and the action reports what it did. Further signals are
+	// ignored; stopping a process that does not exit is left to the platform.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := cmdapi.Main(ctx, version, commit)
+	stop()
+	os.Exit(code)
 }
