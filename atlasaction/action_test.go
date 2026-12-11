@@ -327,6 +327,38 @@ func TestMigrateDown(t *testing.T) {
 		require.EqualError(t, actions.MigrateDown(context.Background()), "plan approval pending, review here: URL")
 		require.GreaterOrEqual(t, counter, 3)
 	})
+
+	t.Run("wait cancelled", func(t *testing.T) {
+		tt := setup(t)
+		tt.setupConfigWithLogin(t, "", "")
+		tt.setInput("env", "test")
+		tt.setInput("wait-interval", "1h")
+		tt.setInput("wait-timeout", "2h")
+		// A cancelled job must not wait out the interval: the CI platform
+		// kills the job a few seconds after it asks it to stop.
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		actions, err := atlasaction.New(
+			atlasaction.WithAction(tt.act),
+			atlasaction.WithAtlas(&mockAtlas{
+				migrateDown: func(context.Context, *atlasexec.MigrateDownParams) (*atlasexec.MigrateDown, error) {
+					cancel() // The job is cancelled while the plan is pending.
+					return &atlasexec.MigrateDown{
+						URL:    "URL",
+						Status: "PENDING_USER",
+					}, nil
+				},
+			}))
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { done <- actions.MigrateDown(ctx) }()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(10 * time.Second):
+			t.Fatal("MigrateDown kept waiting for approval after the context was cancelled")
+		}
+	})
 }
 
 func TestSchemaApplyWithApproval(t *testing.T) {

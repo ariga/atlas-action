@@ -3,7 +3,7 @@ module ariga.io/atlas-action
 go 1.26.10
 
 require (
-	ariga.io/atlas v1.4.1-0.20261201171642-ebac23a15220
+	ariga.io/atlas v1.4.1-0.20261210101452-151ad51ab77c
 	github.com/alecthomas/kong v0.8.0
 	github.com/fatih/color v1.17.0
 	github.com/hashicorp/go-retryablehttp v0.7.7
