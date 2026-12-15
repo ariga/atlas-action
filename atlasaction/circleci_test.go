@@ -48,8 +48,8 @@ func Test_circleCIOrb_GetTriggerContext(t *testing.T) {
 		require.Equal(t, "state=open&head=ariga:main&sort=created&direction=desc&per_page=1&page=1", r.URL.RawQuery)
 		_, _ = w.Write([]byte(`
 		[
-			{"number":1,"url":"https://api.github.com/repos/ariga/atlas-orb/pulls/9","head":{"sha":"1234567890"}},
-			{"number":2,"url":"https://api.github.com/repos/ariga/atlas-orb/pulls/8","head":{"sha":"1234567890"}}
+			{"number":1,"url":"https://api.github.com/repos/ariga/atlas-orb/pulls/9","html_url":"https://github.com/ariga/atlas-orb/pull/9","head":{"sha":"1234567890"}},
+			{"number":2,"url":"https://api.github.com/repos/ariga/atlas-orb/pulls/8","html_url":"https://github.com/ariga/atlas-orb/pull/8","head":{"sha":"1234567890"}}
 		]`))
 	}))
 	defer server.Close()
@@ -58,7 +58,7 @@ func Test_circleCIOrb_GetTriggerContext(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &atlasaction.PullRequest{
 		Number: 1,
-		URL:    "https://api.github.com/repos/ariga/atlas-orb/pulls/9",
+		URL:    "https://github.com/ariga/atlas-orb/pull/9",
 		Commit: "1234567890",
 	}, ctx.PullRequest)
 }
@@ -80,7 +80,7 @@ func TestCircleCI(t *testing.T) {
 			m := http.NewServeMux()
 			m.Handle("GET /repos/{owner}/{repo}/pulls", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.NoError(t, json.NewEncoder(w).Encode([]struct {
-					URL    string `json:"url"`
+					URL    string `json:"html_url"`
 					Number int    `json:"number"`
 				}{
 					{
