@@ -388,7 +388,7 @@ func (c *Client) OpeningPullRequest(ctx context.Context, branch string) (*PullRe
 		return nil, fmt.Errorf("unexpected status code: %d when calling GitHub API", res.StatusCode)
 	default:
 		var resp []struct {
-			URL    string `json:"url"`
+			URL    string `json:"html_url"`
 			Number int    `json:"number"`
 			Head   struct {
 				Sha string `json:"sha"`
