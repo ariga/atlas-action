@@ -51,6 +51,8 @@ type (
 		remote  string
 		dirURL  string
 		dir     string // Migration directory, relative to the working directory.
+		abs     string // Migration directory, as an absolute path.
+		wd      string // Working directory of the git commands, as an absolute path.
 		rel     string // Migration directory, relative to the repository root.
 		atlas   bool   // Whether the directory has the default Atlas format.
 		message string // Message of the commits that fix the migration directory.
@@ -348,7 +350,16 @@ func (a *Actions) newRestacker(ctx context.Context, tc *TriggerContext, sc Stack
 	if err != nil {
 		return nil, err
 	}
-	if r.rel, err = repoPath(top, r.dir); err != nil {
+	// The working directory of git, instead of the one of the process, as the commands may run elsewhere.
+	prefix, err := r.git(ctx, "rev-parse", "--show-prefix")
+	if err != nil {
+		return nil, err
+	}
+	r.wd = filepath.Join(top, filepath.FromSlash(prefix))
+	if r.abs = r.dir; !filepath.IsAbs(r.abs) {
+		r.abs = filepath.Join(r.wd, r.dir)
+	}
+	if r.rel, err = repoPath(top, r.wd, r.dir); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -357,13 +368,10 @@ func (a *Actions) newRestacker(ctx context.Context, tc *TriggerContext, sc Stack
 const formatAtlas = "atlas"
 
 // repoPath returns the path of the migration directory relative to the repository root.
-func repoPath(top, dir string) (string, error) {
+// A relative dir is relative to the working directory cwd.
+func repoPath(top, cwd, dir string) (string, error) {
 	abs := dir
 	if !filepath.IsAbs(abs) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
 		// Git reports the root with symbolic links resolved.
 		if c, err := filepath.EvalSymlinks(cwd); err == nil {
 			cwd = c
@@ -1326,7 +1334,7 @@ func (r *restacker) restackLayer(ctx context.Context, l *layerState, parent, par
 		if !r.atlas || slices.Contains(pnames, n) {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(r.dir, n))
+		b, err := os.ReadFile(filepath.Join(r.abs, n))
 		if err != nil {
 			return "", err
 		}
@@ -1449,14 +1457,12 @@ func (r *restacker) checkoutSum(ctx context.Context) error {
 		var (
 			b       []byte
 			tracked bool
-			link    = filepath.Join(r.dir, rel)
+			link    = filepath.Join(r.abs, rel)
 		)
-		if t, err := filepath.Abs(link); err == nil {
-			if t, err = filepath.EvalSymlinks(t); err == nil {
-				if rt, err := filepath.Rel(top, t); err == nil && filepath.IsLocal(rt) {
-					b, err = r.gitRaw(ctx, append(noEOL, "cat-file", "--filters", "HEAD:"+filepath.ToSlash(rt))...)
-					tracked = err == nil
-				}
+		if t, err := filepath.EvalSymlinks(link); err == nil {
+			if rt, err := filepath.Rel(top, t); err == nil && filepath.IsLocal(rt) {
+				b, err = r.gitRaw(ctx, append(noEOL, "cat-file", "--filters", "HEAD:"+filepath.ToSlash(rt))...)
+				tracked = err == nil
 			}
 		}
 		if !tracked {
@@ -1517,7 +1523,7 @@ func (r *restacker) renameDuplicates(ctx context.Context, own, names []string) (
 		count[v]--
 		count[next]++
 		files[i] = next + strings.TrimPrefix(name, v)
-		if err := os.Rename(filepath.Join(r.dir, name), filepath.Join(r.dir, files[i])); err != nil {
+		if err := os.Rename(filepath.Join(r.abs, name), filepath.Join(r.abs, files[i])); err != nil {
 			return nil, err
 		}
 		renamed = true
@@ -1650,7 +1656,7 @@ func (r *restacker) copies(ctx context.Context, l *layerState, parent, parentNam
 		if _, ok := ptree[name]; ok || path.Ext(name) != ".sql" || count(ctree, b) <= count(otree, b) {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(r.dir, name)); err == nil && fi.Size() == 0 {
+		if fi, err := os.Stat(filepath.Join(r.abs, name)); err == nil && fi.Size() == 0 {
 			continue
 		}
 		for _, n := range slices.Sorted(maps.Keys(ptree)) {
@@ -1721,7 +1727,7 @@ func (r *restacker) waitClock(ctx context.Context, pnames []string, parentName s
 
 // sumFile reads the atlas.sum of the migration directory in the working tree.
 func (r *restacker) sumFile() (migrate.HashFile, error) {
-	b, err := os.ReadFile(filepath.Join(r.dir, migrate.HashFileName))
+	b, err := os.ReadFile(filepath.Join(r.abs, migrate.HashFileName))
 	if err != nil {
 		return nil, err
 	}
@@ -1900,6 +1906,10 @@ func (r *restacker) installMergeDriver(ctx context.Context) (func() error, error
 	if err != nil {
 		return nil, err
 	}
+	// The path is relative to the working directory of git.
+	if !filepath.IsAbs(name) {
+		name = filepath.Join(r.wd, name)
+	}
 	orig, err := os.ReadFile(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -2016,7 +2026,7 @@ func (r *restacker) names(ctx context.Context, c string) ([]string, error) {
 
 // dirNames returns the migration files at the top of the directory in the working tree, sorted.
 func (r *restacker) dirNames() ([]string, error) {
-	entries, err := os.ReadDir(r.dir)
+	entries, err := os.ReadDir(r.abs)
 	if err != nil {
 		return nil, err
 	}

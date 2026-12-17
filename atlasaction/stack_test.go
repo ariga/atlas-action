@@ -40,7 +40,12 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 			t.Skipf("%s not in PATH, skipping integration test", bin)
 		}
 	}
+	// Isolate the tests from the git configuration of the machine, like commit signing. The subtests run in
+	// parallel, so they cannot set the environment, or change the working directory, themselves.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Run("TrunkMoved", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -116,6 +121,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LowerLayerPushed", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			branch    string // The branch the action runs on.
@@ -171,6 +177,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("StalePushEvent", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -201,6 +208,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergedBelow", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -223,6 +231,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergedAboveOpen", func(t *testing.T) {
+		t.Parallel()
 		// The commits of C were pushed to B, so GitHub lists C as merged, above the open A and B. C is not what A was
 		// built on: A and B are restacked with their own commits, and C is left as it is.
 		r := newStackRepo(t)
@@ -250,6 +259,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewrittenBelowAndMerged", func(t *testing.T) {
+		t.Parallel()
 		for _, history := range []bool{true, false} {
 			t.Run(fmt.Sprint("History=", history), func(t *testing.T) {
 				r := newStackRepo(t)
@@ -284,6 +294,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AmendedBelowAndMerged", func(t *testing.T) {
+		t.Parallel()
 		// a1 of A is amended with other contents, as in `git commit --amend`, and A lands before B is restacked.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -308,6 +319,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AmendedEmptyMessage", func(t *testing.T) {
+		t.Parallel()
 		// a1 of A has an empty message, as `git commit --allow-empty-message` writes, and is amended with other contents.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -333,6 +345,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergeCommitBelow", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.file("main", "app.txt", "v1\n")
 		r.push("main")
@@ -362,6 +375,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("CherryPicked", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.file("main", "app.txt", "v1\n")
 		r.push("main")
@@ -384,6 +398,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MigrationsOfOthers", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			change    func(*stackRepo)
@@ -453,6 +468,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("NoMigrationConflict", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.file("A", "app.txt", "A\n")
@@ -499,6 +515,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("NoMigrationsOnTrunk", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.checkout("main")
 		r.git(r.dev, "rm", "--quiet", "-r", r.dir)
@@ -528,6 +545,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Clock", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -554,6 +572,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Push", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -590,6 +609,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LowerLayerForcePushedDuringRun", func(t *testing.T) {
+		t.Parallel()
 		// A gets z.txt and a migration, and only B is restacked on it. Before the push, the developer force-pushes A
 		// without z.txt. B must not be pushed on the head A no longer has.
 		r := newStackRepo(t)
@@ -629,6 +649,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkForcePushedBeforePush", func(t *testing.T) {
+		t.Parallel()
 		// While A is restacked on main, main is force-pushed without y.txt. A must not be pushed on the head
 		// main no longer has.
 		r := newStackRepo(t)
@@ -666,6 +687,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkForcePushedDuringRun", func(t *testing.T) {
+		t.Parallel()
 		// Two stacks target main. While the first one is restacked, main is force-pushed without y.txt, which B was
 		// built on. The second stack must not bring y.txt back.
 		r := newStackRepo(t)
@@ -704,6 +726,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Stacks", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.file("main", "app.txt", "base\n")
 		r.push("main")
@@ -731,6 +754,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Prefetch", func(t *testing.T) {
+		t.Parallel()
 		// fetches records the refs of each fetch of branches or of pull request heads the action runs: the names of
 		// the branches, and #N for the head of pull request N.
 		fetches := func(calls *[]string) func(context.Context, string, ...string) *exec.Cmd {
@@ -895,6 +919,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkWithPullRequest", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("develop", "main")
 		r.file("develop", "develop.txt", "develop\n")
@@ -913,6 +938,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkRewritten", func(t *testing.T) {
+		t.Parallel()
 		// develop has no pull request, and the push that triggers the run rewrites it.
 		squash := func(r *stackRepo, message string) {
 			r.git(r.dev, "reset", "--quiet", "--soft", "main")
@@ -981,6 +1007,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SplitBranch", func(t *testing.T) {
+		t.Parallel()
 		// A developer splits A into a stack: B is created from A, and A drops the commit that moved to B.
 		for _, tt := range []struct {
 			name    string
@@ -1048,6 +1075,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AmendedBelow", func(t *testing.T) {
+		t.Parallel()
 		// A commit of A that B was built on is amended, and changes a file other than migrations.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -1072,6 +1100,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AmendedBelowAddsFile", func(t *testing.T) {
+		t.Parallel()
 		// As AmendedBelow, and the amend also adds a file, like a test asked for in a review.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -1098,6 +1127,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MovedCommitSameSubject", func(t *testing.T) {
+		t.Parallel()
 		// B is built on a commit "Update README.md" of A, which the developer moves to B: A drops it. A later gets
 		// another commit with that subject and file, like a second edit in the web editor, which is not the same change.
 		for _, tt := range []struct {
@@ -1147,6 +1177,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SiblingsSameDate", func(t *testing.T) {
+		t.Parallel()
 		// A has two commits "Update README.md" of README.md with the same author date, as after
 		// `git rebase --reset-author-date`. B is built on A. The first one moves to B: A drops it, and replays the second.
 		for _, tt := range []struct {
@@ -1200,6 +1231,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SiblingsSameDateNewCommit", func(t *testing.T) {
+		t.Parallel()
 		// As SiblingsSameDate/OtherPatch, and A then gets another "Update README.md" commit with the author and the author
 		// date of the dropped one, made with `git commit -C` of the replayed sibling.
 		r := newStackRepo(t)
@@ -1239,6 +1271,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AmendNextToSameDateSibling", func(t *testing.T) {
+		t.Parallel()
 		// A has two "Update README.md" commits with the same author date, after `git rebase --reset-author-date`. A is
 		// rebased, and the second one amended. The amend cannot be told from a new commit with the same author, author date
 		// and subject, so B is not restacked.
@@ -1277,6 +1310,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("UnnamedMigrationMoved", func(t *testing.T) {
+		t.Parallel()
 		// A migration without a name, as `atlas migrate new` writes, moves from A to B. A later gets another unnamed
 		// migration with the same subject. Both have the same files without their versions, but are not the same change.
 		r := newStackRepo(t)
@@ -1309,6 +1343,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ForcePushedAway", func(t *testing.T) {
+		t.Parallel()
 		// B is built on a1, the first of the two commits A was pushed with. A then amends a1, and drops a2.
 		// The clone of the run does not have a2, the head that tells where B starts, so it fetches it.
 		for _, tt := range []struct {
@@ -1378,6 +1413,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("PrunedHeadAbove", func(t *testing.T) {
+		t.Parallel()
 		// The remote no longer has a head that A had, and B conflicts with A, which does not conflict with main.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -1397,6 +1433,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("NotStacked", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -1424,6 +1461,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Layouts", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name  string
 			dir   string // Migration directory, relative to the repository root.
@@ -1554,6 +1592,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Checkpoint", func(t *testing.T) {
+		t.Parallel()
 		// A checkpoint holds the schema of the migrations before it, and a new database starts from the last one.
 		// A checkpoint of a layer lacks the migrations its parent got since, wherever the restack would place it.
 		const ck = "-- atlas:checkpoint\n\nCREATE TABLE init (id int);\nCREATE TABLE a1 (id int);\n"
@@ -1624,6 +1663,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("IgnoredName", func(t *testing.T) {
+		t.Parallel()
 		// The trunk starts ignoring files that the new name of a migration of A matches.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -1641,6 +1681,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LineEndings", func(t *testing.T) {
+		t.Parallel()
 		// With "*.sql text eol=crlf", a checkout writes CRLF files, and atlas.sum has their sums. A pushed branch
 		// must validate on a fresh clone, whichever branch set the attribute.
 		for _, tt := range []struct {
@@ -1708,6 +1749,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkCRLFBlob", func(t *testing.T) {
+		t.Parallel()
 		// The trunk has a migration committed with CRLF before "*.sql text eol=lf" was set, and not renormalized. A checkout
 		// writes it with CRLF, and atlas.sum has the sum of those bytes. The restack must leave its blob as it is.
 		for _, layers := range [][]string{{"A"}, {"A", "B"}} {
@@ -1749,6 +1791,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RenamedCRLF", func(t *testing.T) {
+		t.Parallel()
 		// A migration of a layer was committed with CRLF, and the trunk then sets attributes that git applies to new
 		// paths: the restack renames the migration, and git stores the new path with LF.
 		for _, tt := range []struct {
@@ -1793,6 +1836,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 		}
 	})
 	t.Run("CheckoutLineEndings", func(t *testing.T) {
+		t.Parallel()
 		for name, target := range map[string]string{
 			"Symlink":          "../shared/x.sql",
 			"SymlinkChain":     "../shared/alias.sql", // A link to shared/x.sql.
@@ -1879,6 +1923,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Skipped", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -1901,6 +1946,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewrittenBeforeOpened", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name    string
 			rewrite func(*stackRepo)
@@ -1996,6 +2042,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ActivityError", func(t *testing.T) {
+		t.Parallel()
 		// The activity is not available, like on GitHub Enterprise Server, or reading it fails, like on a
 		// rate limit. The history of A is unknown, but B is built on the head A has, which is enough.
 		for _, activity := range []string{"none", "error"} {
@@ -2023,6 +2070,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SharedTrunkHistory", func(t *testing.T) {
+		t.Parallel()
 		// Two stacks target develop, which has its own pull request.
 		r := newStackRepo(t)
 		r.branch("develop", "main")
@@ -2049,6 +2097,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewoundBelow", func(t *testing.T) {
+		t.Parallel()
 		for _, history := range []bool{true, false} {
 			t.Run(fmt.Sprint("History=", history), func(t *testing.T) {
 				r := newStackRepo(t)
@@ -2087,6 +2136,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("UnreadableHistory", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -2123,6 +2173,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SameVersion", func(t *testing.T) {
+		t.Parallel()
 		// Y is restacked in the same second as X, which then lands.
 		r := newStackRepo(t)
 		r.branch("Y", "main")
@@ -2154,6 +2205,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergeInLayer", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			own       bool   // Whether the merge commit has changes of its own.
@@ -2209,6 +2261,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkWithPullRequestConflict", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.file("main", "app.txt", "base\n")
 		r.push("main")
@@ -2232,6 +2285,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LongLivedTrunk", func(t *testing.T) {
+		t.Parallel()
 		// develop has a long-lived pull request, and its activity does not go back to its creation.
 		for _, tt := range []struct {
 			name      string
@@ -2270,6 +2324,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkMergedInLayer", func(t *testing.T) {
+		t.Parallel()
 		// A layer merged the trunk, and the trunk reverted some of it later. The restack replays only the commits
 		// of the layer, and does not bring back what the trunk removed.
 		t.Run("Bottom", func(t *testing.T) {
@@ -2333,6 +2388,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("CherryPickedThenEdited", func(t *testing.T) {
+		t.Parallel()
 		// B cherry-picked a fix of A, and A edited the same lines again. Replaying B from the head of A
 		// skips the cherry-pick, which would conflict with A otherwise.
 		r := newStackRepo(t)
@@ -2365,6 +2421,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("BotCommitReplaced", func(t *testing.T) {
+		t.Parallel()
 		// The developer replaces the commit of the action in A with a rebase of their own, which is not
 		// a commit B needs, so it is not reported as dropped.
 		r := newStackRepo(t)
@@ -2397,6 +2454,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("FailedStackLeavesNoFiles", func(t *testing.T) {
+		t.Parallel()
 		// The restack of the first stack fails after atlas migrate rebase renamed its files, and the
 		// second stack is restacked in the same run, without the files of the first one.
 		r := newStackRepo(t)
@@ -2425,6 +2483,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("CopiedMigration", func(t *testing.T) {
+		t.Parallel()
 		// B cherry-picked a2 from A, then A moved a2 to a new version, above or below the copy of B. The restack would
 		// leave B with two copies of a2, so it refuses, also when the files of B already sort on top and need no move.
 		for name, version := range map[string]string{"Above": "20260104000000", "Below": "20260102000050"} {
@@ -2458,6 +2517,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("CopiedMigrationOtherFormats", func(t *testing.T) {
+		t.Parallel()
 		// CopiedMigration/Below in the formats that `atlas migrate rebase` does not support, where the files of B sort on top.
 		for format, name := range map[string]func(version, name string) string{
 			"golang-migrate": func(v, n string) string { return v + "_" + n + ".up.sql" },
@@ -2497,6 +2557,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("EmptyMigrationsNotCopies", func(t *testing.T) {
+		t.Parallel()
 		// A has an empty migration, and the trunk adds another one since. Empty files run nothing, and are not copies.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -2512,6 +2573,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("GolangMigrateSameDownFiles", func(t *testing.T) {
+		t.Parallel()
 		// In other formats, files may have the same contents, like the down files of golang-migrate.
 		r := newStackRepo(t)
 		r.checkout("main")
@@ -2532,6 +2594,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("DirtyClone", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -2559,6 +2622,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergedBelowNoActivity", func(t *testing.T) {
+		t.Parallel()
 		// A lands, GitHub rebases B onto the trunk, and the trunk gets a migration. Without the activity of A,
 		// the run of the push to the trunk knows the head it had before, which B is built on. A run of another
 		// push does not, and cannot tell whether B still has commits of A.
@@ -2601,6 +2665,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkMergeWithResolution", func(t *testing.T) {
+		t.Parallel()
 		// The trunk has a merge commit that resolved a conflict, and a layer merged the trunk. The merge commits
 		// of the trunk are not replayed, so they are not reported as merge commits the restack drops.
 		t.Run("Bottom", func(t *testing.T) {
@@ -2686,6 +2751,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergeResolvedWithHash", func(t *testing.T) {
+		t.Parallel()
 		// The developer merges the trunk into A, and resolves the atlas.sum conflict by rehashing. The merge
 		// has no changes of its own other than atlas.sum, which the restack generates again.
 		r := newStackRepo(t)
@@ -2714,6 +2780,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("CherryPickedMigration", func(t *testing.T) {
+		t.Parallel()
 		// B cherry-picked a migration commit of A. Replaying B from the head of A skips the cherry-pick,
 		// which would otherwise leave B with a copy of the migration of A.
 		r := newStackRepo(t)
@@ -2738,6 +2805,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SumIgnoreDuplicate", func(t *testing.T) {
+		t.Parallel()
 		// A file excluded from atlas.sum has the version of a trunk migration, and still counts as a duplicate.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -2759,6 +2827,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("NoOwnCommits", func(t *testing.T) {
+		t.Parallel()
 		// B has no commits of its own, and is restacked onto the new head of A.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -2776,6 +2845,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleOutput", func(t *testing.T) {
+		t.Parallel()
 		// A has a pull request to main that is not stacked, and is rebased as without the input. The stack on A
 		// does not need a restack, and the output of the rebase of A is kept.
 		r := newStackRepo(t)
@@ -2795,6 +2865,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("HeldHeadsNoActivity", func(t *testing.T) {
+		t.Parallel()
 		// Without the activity, a layer is restacked when it is built on a head known without it.
 		t.Run("MovedByThisRun", func(t *testing.T) {
 			// ui is based on auth, which this run restacks. The head auth had before is known from the run.
@@ -2840,6 +2911,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewordedThenEditedBelow", func(t *testing.T) {
+		t.Parallel()
 		// A rewords its commit, which keeps its patch, and then edits the migration again. B has the
 		// reworded commit's patch, so it is not reported as a commit A no longer has.
 		r := newStackRepo(t)
@@ -2861,6 +2933,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("BotCommitNotLast", func(t *testing.T) {
+		t.Parallel()
 		// A later run amends the commit of the action only while it is the last commit of the branch.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -2886,6 +2959,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkRewrittenThenPushed", func(t *testing.T) {
+		t.Parallel()
 		// develop has no pull request, and is force-pushed to drop y.txt, which A has. The run of that push refuses,
 		// and so does the run of the next push, which reads the force-pushes of develop.
 		r := newStackRepo(t)
@@ -2923,6 +2997,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("StaleForcePush", func(t *testing.T) {
+		t.Parallel()
 		// The developer force-pushes A from a copy without the restack of the action. B has a commit of the trunk
 		// that A no longer has, which is not reported as dropped, as the trunk has it.
 		r := newStackRepo(t)
@@ -2950,6 +3025,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleThenStack", func(t *testing.T) {
+		t.Parallel()
 		// A has a pull request to main that is not stacked, and the stack on A is rebuilt on its new head. The rebase
 		// of A moves it, and B is restacked from the head A had, even without the activity of A.
 		for _, activity := range []string{"", "none"} {
@@ -2979,6 +3055,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleOnPullRequestEvent", func(t *testing.T) {
+		t.Parallel()
 		// B has a pull request to main that is not stacked, the stack on B merged main, and B gets a migration. On a
 		// pull_request event, the commit of the run is the test merge of the pull request of B, not a head of B.
 		r := newStackRepo(t)
@@ -3009,6 +3086,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("FailedSingleRebaseKeepsChanges", func(t *testing.T) {
+		t.Parallel()
 		// B has a pull request to main that is not stacked, and a stack on it. An earlier step of the workflow changed
 		// app.txt, which main changed too, so the merge of the rebase of B fails. The restack refuses the changes, as
 		// it does after a rebase that did not fail, and does not discard them.
@@ -3045,6 +3123,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleStaleCheckout", func(t *testing.T) {
+		t.Parallel()
 		// B has a pull request to main that is not stacked, and a stack on it. The developer pushes a commit to B by
 		// mistake, and drops it with a force-push, while the run of the first push waits in the queue. That run checks
 		// out the commit of its push, as actions/checkout does, which B no longer has. The rebase of B must not push it
@@ -3085,6 +3164,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleForcePushedDuringRebase", func(t *testing.T) {
+		t.Parallel()
 		// B has a pull request to main that is not stacked, and a stack on it. The developer pushes a commit to B by
 		// mistake, and drops it with a force-push while the run of the first push rebases B, after that run checked that
 		// B did not move since its checkout. The rebase of B must not push the dropped commit back to B, nor the restack
@@ -3139,6 +3219,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleCheckoutBehindRemote", func(t *testing.T) {
+		t.Parallel()
 		// B has a pull request to main that is not stacked. The developer pushes app1.txt and then app2.txt to B, and main
 		// gets a migration. The run of the first push checks out its commit, as actions/checkout does, and an earlier step
 		// of the job runs "git fetch", which moves origin/B to the second push. The rebase of B is built on the commit of
@@ -3177,6 +3258,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkForcePushes", func(t *testing.T) {
+		t.Parallel()
 		// develop has no pull request, and was force-pushed to drop y.txt, which A has. A later push to develop
 		// triggers the run, which reads the force-pushes of develop to find the head A was built on.
 		t.Run("Fetched", func(t *testing.T) {
@@ -3320,6 +3402,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RemovesParentMigration", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.checkout("A")
@@ -3337,6 +3420,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("AttributesRestored", func(t *testing.T) {
+		t.Parallel()
 		// The repository has attributes of its own, which the merge driver of the restack is added to for the run.
 		r := newStackRepo(t)
 		r.branch("A", "main")
@@ -3357,6 +3441,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ReAdded", func(t *testing.T) {
+		t.Parallel()
 		// A pull request adds a migration with the contents of an earlier one.
 		r := newStackRepo(t)
 		r.migrationSQL("main", "20260101000100", "add_email", "ALTER TABLE init ADD COLUMN email text;\n")
@@ -3389,6 +3474,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("EditsBelow", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -3422,6 +3508,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LookupErrors", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		for _, b := range []string{"X", "Y", "Z"} {
 			r.branch(b, "main")
@@ -3459,6 +3546,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("StackOnStack", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("auth", "main")
 		r.migration("auth", "20260102000000", "auth1")
@@ -3513,6 +3601,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("StackOnRestackedBranchWithoutMigrations", func(t *testing.T) {
+		t.Parallel()
 		// ui is based on auth, and adds no migrations, like a stack of UI changes on a stack of schema changes. A
 		// migration on main restacks auth, which this run rewrites. ui keeps the old commits of auth, with the old
 		// versions of its migrations, so it must be restacked onto the new auth, as the layers above a restacked layer
@@ -3548,6 +3637,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("StackOnRestackedBranchPushedDuringRun", func(t *testing.T) {
+		t.Parallel()
 		// As StackOnRestackedBranchWithoutMigrations, but the developer pushes to ui while the run restacks it, so the
 		// lease rejects its restack. The run of that push restacks ui onto the new auth.
 		r := newStackRepo(t)
@@ -3587,6 +3677,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewrittenBelowWithoutMigrations", func(t *testing.T) {
+		t.Parallel()
 		// B is based on A, and adds no migrations, like a stack of app changes on a schema change. After a review, the
 		// developer amends the migration of A, its SQL or its version, and force-pushes A. B keeps the old commit of A
 		// and its old migration: B conflicts with A in atlas.sum, so it must be restacked onto the new A, as when the
@@ -3628,6 +3719,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RewrittenBelowAboveForwardConflict", func(t *testing.T) {
+		t.Parallel()
 		// As RewrittenBelowWithoutMigrations, one layer higher. B and C add no migrations. A's migration is amended, and B
 		// is rebased onto the new A, but C is left on the old B, with the old a1 (like when C was cut from a stale local B,
 		// or its pull request was stacked after the run of its push). Then A gets a2: B lags behind A, which a fast-forward
@@ -3669,6 +3761,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TwoDirectories", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		other := func(branch, version, name string) {
 			r.checkout(branch)
@@ -3694,6 +3787,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ConflictNames", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -3715,6 +3809,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 
 	// The git configuration of the CI machine, like a self-hosted runner, does not change the restack.
 	t.Run("GitConfig", func(t *testing.T) {
+		t.Parallel()
 		t.Run("UpdateRefs", func(t *testing.T) {
 			r := newStackRepo(t)
 			r.branch("A", "main")
@@ -3819,6 +3914,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("HeadsBelowApart", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			old       bool   // Whether B is built on the old head of A and merges the new one, or the other way around.
@@ -3890,6 +3986,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("BottomBase", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("develop", "main")
 		r.file("develop", "dev.txt", "dev\n")
@@ -3909,6 +4006,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergedBelowNotRetargeted", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -3930,6 +4028,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("UnrelatedHistory", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.git(r.dev, "checkout", "--quiet", "--orphan", "A")
 		r.git(r.dev, "commit", "--quiet", "--message", "A: root")
@@ -3943,6 +4042,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("OtherFormats", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			format    string
@@ -3987,6 +4087,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RemovedBelow", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name      string
 			reword    bool // Whether A is also rewritten, and stays open.
@@ -4054,6 +4155,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("MergeRenamesTrunkMigration", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -4079,6 +4181,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ParentRemovesMigration", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -4102,6 +4205,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SingleMergeThenStacked", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("X", "main")
 		r.migration("X", "20260102000000", "x1")
@@ -4132,6 +4236,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("HeadAsOption", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -4154,6 +4259,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SameSubjectSplit", func(t *testing.T) {
+		t.Parallel()
 		for _, amend := range []bool{false, true} {
 			t.Run(fmt.Sprint("Amend=", amend), func(t *testing.T) {
 				r := newStackRepo(t)
@@ -4192,6 +4298,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SquashedBelow", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name    string
 			subject string // Subject of the second commit of A.
@@ -4242,6 +4349,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SameSubjectOnTrunk", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name    string
 			subject string // Subject of the commit of main.
@@ -4289,6 +4397,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SameSubjectOnTrunkBelowLanded", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.commitAs("main", "README.md", "v0\n", "add README.md", "")
 		r.push("main")
@@ -4317,6 +4426,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("TrunkAmendedCommit", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("develop", "main")
 		r.commitAs("develop", "x.txt", "x1\n", "develop: x", "")
@@ -4339,6 +4449,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("RecreatedBelowThenMerged", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.migration("A", "20260102000000", "a1")
@@ -4365,6 +4476,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("ActionCommitAmended", func(t *testing.T) {
+		t.Parallel()
 		for _, dropped := range []bool{true, false} {
 			t.Run(fmt.Sprint("Dropped=", dropped), func(t *testing.T) {
 				r := newStackRepo(t)
@@ -4418,6 +4530,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("SumIgnoredVersions", func(t *testing.T) {
+		t.Parallel()
 		ignored := func(name string) string {
 			return fmt.Sprintf("-- atlas:sum ignore\nINSERT INTO init VALUES (%d);\n", len(name))
 		}
@@ -4520,6 +4633,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("LayerRemovesIgnored", func(t *testing.T) {
+		t.Parallel()
 		// A removes a migration excluded from atlas.sum, which the trunk still has. A is up to date, and is not
 		// restacked on every run.
 		r := newStackRepo(t)
@@ -4544,6 +4658,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("UntrackedMigrationFiles", func(t *testing.T) {
+		t.Parallel()
 		for _, tt := range []struct {
 			name   string
 			ignore string // A line of .gitignore, if any.
@@ -4578,6 +4693,7 @@ func TestMigrateAutoRebaseStack(t *testing.T) {
 	})
 
 	t.Run("Errors", func(t *testing.T) {
+		t.Parallel()
 		r := newStackRepo(t)
 		r.branch("A", "main")
 		r.push("A")
@@ -4744,9 +4860,6 @@ type (
 
 func newStackRepo(t *testing.T, dir ...string) *stackRepo {
 	t.Helper()
-	// Isolate the tests from the git configuration of the machine, like commit signing.
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	root := t.TempDir()
 	r := &stackRepo{
 		t:      t,
@@ -5156,7 +5269,8 @@ func (r *stackRepo) run(s *atlasaction.Stack, o run) (*mockAction, string, error
 	if r.ciLink != "" {
 		ci = r.ciLink
 	}
-	r.t.Chdir(filepath.Join(ci, o.wd))
+	// The action runs in the clone, as from its working directory.
+	wd := filepath.Join(ci, o.wd)
 	in := map[string]string{"stack": "true", "dir": "file://" + r.dir}
 	maps.Copy(in, o.inputs)
 	commit := o.commit
@@ -5183,7 +5297,7 @@ func (r *stackRepo) run(s *atlasaction.Stack, o run) (*mockAction, string, error
 	}
 	var logs bytes.Buffer
 	act.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	cli, err := atlasexec.NewClient("", "atlas")
+	cli, err := atlasexec.NewClient(wd, "atlas")
 	require.NoError(r.t, err)
 	run := o.exec
 	if run == nil {
@@ -5207,6 +5321,14 @@ func (r *stackRepo) run(s *atlasaction.Stack, o run) (*mockAction, string, error
 			}
 			return cmd
 		}
+	}
+	next := run
+	run = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		cmd := next(ctx, name, args...)
+		if cmd.Dir == "" {
+			cmd.Dir = wd
+		}
+		return cmd
 	}
 	var action atlasaction.Action = act
 	if o.ci != "" {
