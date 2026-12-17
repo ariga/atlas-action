@@ -115,8 +115,17 @@ jobs:
       - uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
         with:
           go-version-file: go.mod
+          # The other jobs share the cache of setup-go, which has no test dependencies or -race builds.
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-race-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
       - name: Run tests
-        run: go test -v -race ./...
+        # The cache keeps test results too: -count=1 runs the tests anyway, as they depend on the latest Atlas CLI.
+        run: go test -v -race -count=1 ./...
   migrate-test:
     runs-on: ubuntu-latest
     env:
