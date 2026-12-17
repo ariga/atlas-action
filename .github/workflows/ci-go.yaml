@@ -66,6 +66,34 @@ jobs:
           dir: file://atlasaction/testdata/migrations
           dev-url: sqlite://dev?mode=memory
           dir-name: test-dir-sqlite
+  # Package the Azure DevOps extension and run it without Azure.
+  azure-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@3235b876344d2a9aa001b8d1453c930bba69e610 # v3
+        with:
+          node-version: 20.x
+      - uses: ariga/setup-atlas@2f3c785c89a15e1c0d07bcae3900fb5feb969eea # v0
+      - uses: bats-core/bats-action@77d6fb60505b4d0d1d73e48bd035b55074bbfb43 # v4.0.0
+      - name: Install tfx-cli
+        run: npm install -g tfx-cli@0.23.1
+      - name: Build the release and dev extensions
+        run: |
+          make atlas-action
+          make azure-devops
+          make azure-devops-dev
+        env:
+          CGO_ENABLED: 0
+      - name: Run the smoke tests
+        run: |
+          for vsix in "$PWD"/.github/azure-devops/*.vsix; do
+            echo "Testing $vsix"
+            VSIX="$vsix" bats .github/azure-devops/test/smoke.bats
+          done
   golangci-lint:
     runs-on: ubuntu-latest
     steps:
