@@ -90,6 +90,13 @@ func TestCircleCI(t *testing.T) {
 					},
 				}))
 			}))
+			m.Handle("GET /repos/{owner}/{repo}/pulls/{num}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+					"number":   1,
+					"html_url": fmt.Sprintf("https://github.com/%s/%s/pull/1", r.PathValue("owner"), r.PathValue("repo")),
+					"body":     "Drops a column.\r\n\r\n/atlas:nolint destructive\r\n",
+				}))
+			}))
 			m.Handle("GET /repos/{owner}/{repo}/issues/{num}/comments", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				// No comments
 				w.Write([]byte(`[]`))

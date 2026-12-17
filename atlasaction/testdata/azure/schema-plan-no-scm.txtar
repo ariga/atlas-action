@@ -1,0 +1,28 @@
+env ATLAS_PATH=$MOCK_ATLAS
+env TEST_BATCH=./schema-plan-no-scm
+
+# A pull request of a repository provider without SCM client, and no schema change.
+env TF_BUILD=True
+env BUILD_REPOSITORY_PROVIDER=Git
+env BUILD_SOURCESDIRECTORY=$WORK
+env BUILD_REPOSITORY_NAME=test-repo
+env BUILD_REPOSITORY_URI=https://example.com/test-repo.git
+env BUILD_SOURCEVERSION=abc123def456
+env SYSTEM_PULLREQUEST_SOURCECOMMITID=abc123def456
+env SYSTEM_PULLREQUEST_SOURCEBRANCH=feature-branch
+
+atlas-action --action=schema/plan
+cmp stdout output-expected.txt
+
+-- output-expected.txt --
+##vso[task.issue source=TaskInternal;type=warning;]Unsupported repository provider: "Git"
+Schema plan does not exist, creating a new one with name format "pr-0-{{ printf \"%.8s\" (base64url .FromHash) }}"
+The current state is synced with the desired state, no changes to be made
+-- schema-plan-no-scm/1/args --
+schema plan list --format {{ json . }} --context {"repo":"test-repo","branch":"feature-branch","commit":"abc123def456"} --pending --auto-approve
+-- schema-plan-no-scm/1/stdout --
+[]
+-- schema-plan-no-scm/2/args --
+schema plan --format {{ json . }} --context {"repo":"test-repo","branch":"feature-branch","commit":"abc123def456"} --name-format pr-0-{{ printf "%.8s" (base64url .FromHash) }} --pending --auto-approve
+-- schema-plan-no-scm/2/stderr --
+The current state is synced with the desired state, no changes to be made

@@ -780,6 +780,30 @@ summary, the comment also lists each changed object with its diff and statements
 `collapsed` or `hidden` to have reviewers see the migration script first, and `migration-script` to choose whether the
 script starts open.
 
+Directives in the pull request description, one per line, are added to the migration of the plan, as the
+[Atlas docs](https://atlasgo.io/declarative/plan#control-the-plan-with-pr-comments) describe: `/atlas:nolint`,
+optionally followed by analyzer names or check codes, such as `/atlas:nolint destructive`, and `/atlas:txmode none`
+or `/atlas:txmode file`. Other lines that start with `/atlas:`, including ones with other text or characters after
+the directive, are ignored with a warning, as each directive becomes a comment line of the migration. If the plan of the
+pull request already exists, the next run, or a re-run, adds the directives it does not have. For a GitHub repository,
+the action reads the description through the API, as a re-run on GitHub Actions replays the event that started the run,
+and other CI platforms do not provide the description. If the API cannot be read, for example without the
+`pull-requests: read` permission, it uses the description the CI provided, if any. Directives are only added: removing
+one from the description does not remove it from the plan. A `nolint` adds only the analyzers or checks the plan does
+not skip yet, and nothing if the plan skips all checks. The plan of another pull request with the same change is linted
+as it is, with a warning. A `txmode` other than the plan's, or two `txmode` values in the description, fail the run,
+as does a plan whose migration the action cannot write back unchanged, such as one with Unicode text that is not in NFC
+form: delete such a plan, which drops the edits made to it, and run the action again to create it.
+
+Runs of the same pull request that overlap can each edit the plan, and the last edit wins, or fail, as the plan changed
+while they ran. To run them one at a time,
+set a `concurrency` group per pull request on the job:
+
+```yaml
+concurrency:
+  group: atlas-schema-plan-{{ "${{ github.event.pull_request.number }}" }}
+```
+
 #### Inputs
 
 {{ template "readme/inputs" . }}
