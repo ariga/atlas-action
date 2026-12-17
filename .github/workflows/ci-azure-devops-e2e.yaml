@@ -1,0 +1,37 @@
+name: Azure DevOps e2e
+# Runs the extensions installed from the Marketplace in a real Azure DevOps
+# organization, through the pipeline in .github/azure-devops/test/e2e.yaml. It
+# tests the published versions, not the code of a commit, so it runs on a
+# schedule. The pipeline reads e2e.yaml from a copy in Azure Repos (branch
+# atlas-action-e2e of Atlas-Demo): update that copy when e2e.yaml changes.
+on:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The public extension. Its version on the Marketplace (1.13.0) has no
+          # setup action, so Atlas is installed with the install script.
+          - task: AtlasAction
+            setup: script
+          # The private dev extension, shared with the test organization.
+          - task: AtlasActionDevPrivate
+            setup: task
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Run the e2e pipeline
+        run: .github/azure-devops/test/e2e.sh
+        env:
+          AZURE_ORG_URL: ${{ vars.AZURE_DEVOPS_ORG_URL }}
+          AZURE_PROJECT: Atlas-Demo
+          AZURE_PIPELINE_ID: 20
+          AZURE_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+          TASK: ${{ matrix.task }}
+          SETUP: ${{ matrix.setup }}

@@ -1,0 +1,52 @@
+# Azure pipeline that runs the installed extension. e2e.sh starts it and reads the
+# results. It needs no secrets. The repository the pipeline reads it from must
+# also have atlasaction/testdata/migrations from this repository.
+trigger: none
+pr: none
+
+parameters:
+  - name: task
+    displayName: Task to test
+    type: string
+    default: AtlasActionDevPrivate
+    values:
+      - AtlasActionDevPrivate
+      - AtlasAction
+  - name: setup
+    displayName: How to install Atlas
+    type: string
+    default: task
+    values:
+      - task # the setup action of the extension
+      - script # the install script, for versions without the setup action (1.13.0)
+
+pool:
+  vmImage: ubuntu-latest
+
+steps:
+  - ${{ if eq(parameters.setup, 'task') }}:
+      - task: ${{ parameters.task }}@1
+        displayName: Setup
+        inputs:
+          action: setup
+  - ${{ else }}:
+      - script: curl -sSf https://atlasgo.sh | sh
+        displayName: Install Atlas
+  - task: ${{ parameters.task }}@1
+    name: apply
+    displayName: Migrate apply
+    inputs:
+      action: migrate apply
+      dir: file://atlasaction/testdata/migrations
+      url: sqlite://e2e.db
+  - bash: test "$(apply.applied_count)" = 1
+    displayName: Verify the outputs
+  - task: ${{ parameters.task }}@1
+    displayName: Migrate apply with an error (must fail)
+    continueOnError: true
+    inputs:
+      action: migrate apply
+      dir: file://missing
+      url: sqlite://e2e.db
+  - bash: test "$(Agent.JobStatus)" = SucceededWithIssues
+    displayName: Verify the error failed the task
