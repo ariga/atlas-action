@@ -26,7 +26,7 @@ version-dev: version
 	jq '.name = "AtlasActionDevPrivate" | .friendlyName = "Atlas Action Dev" | .id = $$id' \
 	  --arg id "9bd205be-4550-45e6-8dcd-39621d905ce9" \
 	  ./action/task.json > ./action/task.json.tmp
-	jq '.name = "Atlas Action Dev" | .id = "atlas-action-dev-private"' \
+	jq '.name = "Atlas Action Dev" | .id = "atlas-action-dev-private" | .public = false' \
 	  ./vss-extension.json > ./vss-extension.json.tmp
 	mv ./action/task.json.tmp ./action/task.json
 	mv ./vss-extension.json.tmp ./vss-extension.json
