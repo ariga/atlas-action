@@ -2,9 +2,15 @@ name: Azure DevOps e2e
 # Runs the extensions installed from the Marketplace in a real Azure DevOps
 # organization, through the pipeline in .github/azure-devops/test/e2e.yaml. It
 # tests the published versions, not the code of a commit, so it runs on a
-# schedule. The pipeline reads e2e.yaml from a copy in Azure Repos (branch
-# atlas-action-e2e of Atlas-Demo): update that copy when e2e.yaml changes.
+# schedule, and on pull requests that change the test itself. The pipeline
+# reads e2e.yaml from a copy in Azure Repos (branch atlas-action-e2e of
+# Atlas-Demo): update that copy when e2e.yaml changes.
 on:
+  pull_request:
+    paths:
+      - .github/workflows/ci-azure-devops-e2e.yaml
+      - .github/azure-devops/test/e2e.sh
+      - .github/azure-devops/test/e2e.yaml
   schedule:
     - cron: '41 6 * * 1'
   workflow_dispatch:
