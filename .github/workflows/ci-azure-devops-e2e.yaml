@@ -1,0 +1,37 @@
+name: Azure DevOps e2e
+# Tests the published extensions with the pipeline in
+# .github/azure-devops/test/e2e.yaml.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ci-azure-devops-e2e.yaml
+      - .github/azure-devops/test/e2e.sh
+      - .github/azure-devops/test/e2e.yaml
+  schedule:
+    - cron: '41 6 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Versions before 1.15.4 have no setup action.
+          - task: AtlasAction
+            setup: script
+          - task: AtlasActionDevPrivate
+            setup: task
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Run the e2e pipeline
+        run: .github/azure-devops/test/e2e.sh
+        env:
+          AZURE_ORG_URL: ${{ vars.AZURE_DEVOPS_ORG_URL }}
+          AZURE_PROJECT: Atlas-Demo
+          AZURE_PIPELINE_ID: 20
+          AZURE_PAT: ${{ secrets.AZURE_DEVOPS_PAT }}
+          TASK: ${{ matrix.task }}
+          SETUP: ${{ matrix.setup }}
