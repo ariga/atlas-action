@@ -18,7 +18,7 @@ RUN apk add --update --no-cache --repository=https://dl-cdn.alpinelinux.org/alpi
   'libssl3>=3.5.9-r1' \
   'musl>=1.2.6-r6' \
   'musl-utils>=1.2.6-r6' \
-  'busybox>=1.38.0-r9'
+  'busybox>=1.38.0-r13'
 RUN setup-atlas && rm -rf /root/.atlas /tmp/*
 WORKDIR /root
 VOLUME /root/.atlas
