@@ -1,6 +1,6 @@
 module ariga.io/atlas-action
 
-go 1.26.10
+go 1.26.12
 
 require (
 	ariga.io/atlas v1.4.1-0.20261210101452-151ad51ab77c
