@@ -1,0 +1,73 @@
+# no errors, with the project name
+render-lint migrate-lint-github.tmpl data-0.json
+cmp stdout golden-0.html
+
+# file with 2 issues
+render-lint migrate-lint-github.tmpl data-1.json
+cmp stdout golden-1.html
+
+# 2 files, 1 with error, 1 with issue
+render-lint migrate-lint-github.tmpl data-2.json
+cmp stdout golden-2.html
+
+# 1 checksum error
+render-lint migrate-lint-github.tmpl data-3.json
+cmp stdout golden-3.html
+
+# non linear history error
+render-lint migrate-lint-github.tmpl data-4.json
+cmp stdout golden-4.html
+
+# a file the dev database rejected: an error without a report
+render-lint migrate-lint-github.tmpl data-5.json
+cmp stdout golden-5.html
+
+-- data-0.json --
+{"DirName":"orders","URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detect New Migration Files","Text":"Found 1 new migration files (from 1 total)"}],"Files":[{"Name":"20230925192914.sql"}]}
+-- golden-0.html --
+<h3>🟢 Migration lint for <code>orders</code> passed</h3>
+-- data-1.json --
+{"URL":"https://migration-lint-report-url","Env":{"Dir":"."},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detect New Migration Files","Text":"Found 1 new migration files (from 1 total)"},{"Name":"Analyze 20230925192914.sql","Text":"2 reports were found in analysis","Result":{"Name":"20230925192914.sql","Text":"CREATE UNIQUE INDEX idx_unique_fullname ON Persons (FirstName, LastName);\nALTER TABLE Persons ADD City varchar(255) NOT NULL;\n","Reports":[{"Text":"data dependent changes detected","Diagnostics":[{"Pos":0,"Text":"Adding a unique index \"idx_unique_fullname\" on table \"Persons\" might fail in case columns \"FirstName\", \"LastName\" contain duplicate entries","Code":"MF101"},{"Pos":0,"Text":"Adding a non-nullable \"varchar\" column \"City\" on table \"Persons\" without a default value implicitly sets existing rows with \"\"","Code":"MY101"}]}]}}],"Files":[{"Name":"20230925192914.sql","Reports":[{"Text":"","Diagnostics":[{"Pos":0,"Text":"Add unique index to existing column","Code":"MF101"},{"Pos":0,"Text":"Adding a non-nullable column to a table without a DEFAULT","Code":"MY101"}]}]}]}
+-- golden-1.html --
+<h3>🟡 Migration lint for <code>working directory</code> passed with 2 warnings</h3>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-warning-light.png?v=1" alt="Warning" width="66" height="18" align="texttop"></picture> **Data dependent:**
+  - Adding a unique index "idx\_unique\_fullname" on table "Persons" might fail in case columns "FirstName", "LastName" contain duplicate entries
+  - Adding a non-nullable "varchar" column "City" on table "Persons" without a default value implicitly sets existing rows with ""
+-- data-2.json --
+{"URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detect New Migration Files","Text":"Found 1 new migration files (from 1 total)"},{"Name":"Analyze 20230925192914.sql","Text":"1 reports were found in analysis","Result":{"Name":"20230925192914.sql","Text":"CREATE UNIQUE INDEX idx_unique_fullname ON Persons (FirstName, LastName);","Reports":[{"Text":"data dependent changes detected","Diagnostics":[{"Pos":0,"Text":"Adding a unique index \"idx_unique_fullname\" on table \"Persons\" might fail in case columns \"FirstName\", \"LastName\" contain duplicate entries","Code":"MF101"}]}]}},{"Name":"Analyze 20240625104520_destructive.sql","Text":"1 reports were found in analysis","Result":{"Name":"20240625104520_destructive.sql","Text":"DROP TABLE Persons;\n\n","Reports":[{"Text":"destructive changes detected","Diagnostics":[{"Pos":0,"Text":"Dropping table \"Persons\"","Code":"DS102"}]}],"Error":"Destructive changes detected"}}],"Files":[{"Name":"20230925192914.sql","Error":"Destructive changes detected"},{"Name":"20230925192915.sql","Reports":[{"Text":"","Diagnostics":[{"Pos":0,"Text":"Missing the CONCURRENTLY in index creation","Code":"PG101"}]}]}]}
+-- golden-2.html --
+<h3>🔴 Migration lint for <code>testdata/migrations</code> failed: 1 error, 1 warning</h3>
+
+<details open><summary><code>20240625104520_destructive.sql</code> · 1 error</summary>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-error-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-error-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-error-light.png?v=1" alt="Error" width="66" height="18" align="texttop"></picture> **Destructive:** Dropping table "Persons"
+
+</details>
+
+<details><summary><code>20230925192914.sql</code> · 1 warning</summary>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-warning-light.png?v=1" alt="Warning" width="66" height="18" align="texttop"></picture> **Data dependent:** Adding a unique index "idx\_unique\_fullname" on table "Persons" might fail in case columns "FirstName", "LastName" contain duplicate entries
+
+</details>
+-- data-3.json --
+{"URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is invalid","Error":"checksum mismatch"}],"Files":[{"Name":"20230925192914.sql","Error":"checksum mismatch"}]}
+-- golden-3.html --
+<h3>🔴 Migration lint for <code>testdata/migrations</code> failed: <code>atlas.sum</code> is invalid</h3>
+<p><code>20230925192914.sql</code> doesn't match its hash in <code>atlas.sum</code>, so lint stopped before checking any file. If the change is on purpose, update the sum file and push it:</p>
+
+```bash
+atlas migrate hash --dir 'file://testdata/migrations'
+```
+-- data-4.json --
+{"URL":"https://migration-lint-report-url","Env":{"Dir":"testdata/migrations"},"Schema":{},"Steps":[{"Name":"Migration Integrity Check","Text":"File atlas.sum is valid"},{"Name":"Detected 1 non-additive change","Text":"Pulling the the latest git changes might fix this warning","Result":{"Reports":[{"Text":"","Diagnostics":[{"Pos":0,"Text":"File 20240613102407.sql is missing or has been removed. Changes that have already been applied will not be reverted","Code":""}]}]}}]}
+-- golden-4.html --
+<h3>🟡 Migration lint for <code>testdata/migrations</code> passed with 1 warning</h3>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-warning-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-warning-light.png?v=1" alt="Warning" width="66" height="18" align="texttop"></picture> **Detected 1 non-additive change:** File 20240613102407.sql is missing or has been removed. Changes that have already been applied will not be reverted. Pulling the the latest git changes might fix this warning
+-- data-5.json --
+{"DirName": "orders", "URL": "https://migration-lint-report-url", "Env": {"Dir": "testdata/migrations"}, "Steps": [{"Name": "Migration Integrity Check", "Text": "File atlas.sum is valid"}, {"Name": "Detect New Migration Files", "Text": "Found 1 new migration files (from 2 total)"}, {"Name": "Analyze 20240625104520_notes.sql", "Text": "0 reports were found in analysis", "Result": {"Name": "20240625104520_notes.sql", "Text": "CREATE TABLE notes (id int, body text) ORDER BY id;\n", "Error": "executing statement: near \"ORDER\": syntax error"}}], "Files": [{"Name": "20240625104520_notes.sql", "Text": "CREATE TABLE notes (id int, body text) ORDER BY id;\n", "Error": "executing statement: near \"ORDER\": syntax error"}]}
+-- golden-5.html --
+<h3>🔴 Migration lint for <code>orders</code> failed: 1 error</h3>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-error-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-error-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-error-light.png?v=1" alt="Error" width="66" height="18" align="texttop"></picture> <code>20240625104520\_notes.sql</code>&nbsp;&nbsp;executing statement: near "ORDER": syntax error

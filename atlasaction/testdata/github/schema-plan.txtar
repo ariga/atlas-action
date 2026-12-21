@@ -65,8 +65,7 @@ schema plan --format {{ json . }} --context {"scmType":"GITHUB"} --name-format r
 }
 
 -- summary-expected.txt --
-<h3>Atlas detected changes to the desired schema</h3>
-<h4>Migration Plan for <a href="http://test.atlasgo.cloud/schemas/141733920769" target="_blank">app</a> • <a href="http://test.atlasgo.cloud/schemas/141733920769/plans/210453397511" target="_blank">View on Atlas Cloud</a></h4>
+<h3>🟢 Migration plan for <a href="http://test.atlasgo.cloud/schemas/141733920769" target="_blank"><code>app</code></a>: no lint issues</h3>
 <details open><summary><strong>Change summary</strong> · 1 object: 1 added · 1 statement</summary><p></p>
 <table>
 <tr><th>Object</th><th>Diff</th><th>Statements</th></tr>
@@ -103,22 +102,7 @@ CREATE TABLE `1` (
 ```
 
 </details>
-<h4>Atlas lint results</h4><table>
-  <thead>
-    <tr>
-      <th>Status</th>
-      <th>Step</th>
-      <th>Result</th>
-    </tr>
-  </thead>
-  <tbody><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>Detect schema changes</td><td>1 new statement detected</td>
-    </tr><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>No issues found</td>
-      <td></td>
-    </tr></tbody></table><hr>
+<hr>
 <details>
 <summary>📝 Steps to edit this migration plan</summary>
 
@@ -140,3 +124,4 @@ gh run rerun 123
 ```
 
 </details>
+<sub><a href="http://test.atlasgo.cloud/schemas/141733920769/plans/210453397511" target="_blank">View on Atlas Cloud</a></sub>

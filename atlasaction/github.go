@@ -52,7 +52,9 @@ func (a *GitHub) MigrateLint(_ context.Context, r *atlasexec.SummaryReport) {
 	if err := a.addChecks(r); err != nil {
 		a.Errorf("failed to add checks: %v", err)
 	}
-	summary, err := renderLintComment(nil, &LintComment{Report: &MigrateLintReport{DirName: a.GetInput("dir-name"), SummaryReport: r}}, githubSummaryLimit)
+	// The summary has no pull request, but it has the inputs of the action, such as the
+	// directory that lint read.
+	summary, err := renderLintComment(&TriggerContext{Act: a}, &LintComment{Report: &MigrateLintReport{DirName: a.GetInput("dir-name"), SummaryReport: r}}, githubSummaryLimit)
 	if err != nil {
 		a.Errorf("failed to create summary: %v", err)
 		return
@@ -100,7 +102,7 @@ func (a *GitHub) SchemaLint(_ context.Context, r *SchemaLintReport) {
 	if err := a.addChecksSchemaLint(r); err != nil {
 		a.Errorf("failed to add checks: %v", err)
 	}
-	summary, err := RenderTemplate("schema-lint.tmpl", r, nil)
+	summary, err := RenderTemplate("schema-lint-github.tmpl", r, nil)
 	if err != nil {
 		a.Errorf("failed to create summary: %v", err)
 		return
@@ -176,6 +178,9 @@ func (a *GitHub) GetTriggerContext(context.Context) (*TriggerContext, error) {
 		Actor:         &Actor{Name: ctx.Actor, ID: ctx.ActorID},
 		RerunCmd:      fmt.Sprintf("gh run rerun %d", ctx.RunID),
 	}
+	if ev.Repository.URL != "" && ctx.RunID != 0 {
+		tc.RunURL = fmt.Sprintf("%s/actions/runs/%d", ev.Repository.URL, ctx.RunID)
+	}
 	if tc.Branch == "" {
 		// HeadRef will be empty for push events, so we use RefName instead.
 		tc.Branch = ctx.RefName
@@ -209,12 +214,11 @@ func (a *GitHub) addChecks(lint *atlasexec.SummaryReport) error {
 	dir := filepath.Join(a.GetInput("working-directory"), lint.Env.Dir)
 	for _, file := range lint.Files {
 		filePath := filepath.Join(dir, file.Name)
-		if file.Error != "" && len(file.Reports) == 0 {
+		if text := unreportedError(file); text != "" {
 			a.WithFieldsMap(map[string]string{
 				"file": filePath,
 				"line": "1",
-			}).Errorf("%s", file.Error)
-			continue
+			}).Errorf("%s", text)
 		}
 		for _, report := range file.Reports {
 			for _, diag := range report.Diagnostics {
@@ -222,13 +226,14 @@ func (a *GitHub) addChecks(lint *atlasexec.SummaryReport) error {
 				if diag.Code != "" {
 					msg = fmt.Sprintf("%v (%v)\n\nDetails: https://atlasgo.io/lint/analyzers#%v", msg, diag.Code, diag.Code)
 				}
-				lines := strings.Split(file.Text[:diag.Pos], "\n")
+				lines := strings.Split(file.Text[:min(diag.Pos, len(file.Text))], "\n")
 				logger := a.WithFieldsMap(map[string]string{
 					"file":  filePath,
 					"line":  strconv.Itoa(max(1, len(lines))),
 					"title": report.Text,
 				})
-				if file.Error != "" {
+				// Only the reports that failed the file are errors, as in the lint comment.
+				if failedFile(file, report.Text) {
 					logger.Errorf("%s", msg)
 				} else {
 					logger.Warningf("%s", msg)
@@ -442,10 +447,11 @@ func (c *GitHubClient) CommentSchemaLint(ctx context.Context, tc *TriggerContext
 	if len(r.Steps) == 0 {
 		return c.deleteComment(ctx, tc.PullRequest, id)
 	}
-	comment, err := RenderTemplate("schema-lint.tmpl", r, tc)
+	comment, err := RenderTemplate("schema-lint-github.tmpl", r, tc)
 	if err != nil {
 		return err
 	}
+	comment, _ = fit(comment, githubCommentLimit-len("\n"+commentMarker(id)))
 	return c.upsertComment(ctx, tc.PullRequest, id, comment)
 }
 

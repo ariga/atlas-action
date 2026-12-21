@@ -1,0 +1,62 @@
+{{- /* comment-title opens the plan and lint comments on GitHub: a dot with the verdict, as
+       Copilot's review marks its own (red if lint fails the check, yellow for warnings only,
+       green when clean), what the comment is about, and the verdict with the counts of the
+       findings. */ -}}
+{{- define "comment-title" -}}
+<h3>{{ .Dot }} {{ .Kind }}
+{{- with .Name }} for {{ if $.NameLink }}<a href="{{ $.NameLink }}" target="_blank"><code>{{ escape . }}</code></a>{{ else }}<code>{{ escape . }}</code>{{ end }}{{ end }}
+{{- if .Sum }} failed: <code>atlas.sum</code> is invalid{{ else }}{{ .Verdict }}{{ end }}</h3>
+{{- end -}}
+{{- /* comment-findings lists the lint findings under the title that counts them, errors
+       first, in lists that have no heading of their own. Findings that span files have a
+       list per file, under its name. With findings in more than one file, the list of each
+       folds under its name and its counts, so readers can close the files they read: a file
+       with errors starts open, and a file with warnings only starts closed. A blank line
+       ends each list, to keep what follows out of its last item. */ -}}
+{{- define "comment-findings" -}}
+{{- with .Groups }}
+{{ range $i, $g := . }}{{ if $i }}
+{{ end }}{{ if $g.Fold }}
+<details{{ if $g.Errors }} open{{ end }}><summary><code>{{ escape $g.File }}</code> · {{ $g.Counts }}</summary>
+{{ template "comment-finding-items" $g.Items }}
+
+</details>
+{{- else }}{{ with $g.File }}
+<code>{{ md . }}</code>
+{{ end }}{{ template "comment-finding-items" $g.Items }}{{ end }}{{ end }}
+{{ end }}
+{{- end -}}
+{{- /* comment-finding-items is the list of findings, a Markdown list item each, after the
+       chip of its severity. A category with several findings is one item: its label, over
+       its findings as sub-items. */ -}}
+{{- define "comment-finding-items" -}}
+{{ range $i := . }}
+- {{ template "comment-chip" $i.Error }} {{ with $i.Finding }}{{ template "comment-finding" . }}{{ else }}**{{ md $i.Label }}:**
+{{- range $i.Findings }}
+  - {{ template "comment-finding" . }}
+{{- end }}{{ end }}
+{{- end }}
+{{- end -}}
+{{- /* comment-chip is the chip of an item, Error or Warning, as GitHub Copilot's review marks
+       the severity of its comments: GitHub shows the image of its theme, and clients without
+       <picture>, such as email, show the PNG. The images are static files of atlasgo.io, and
+       new versions of them need a new ?v, as GitHub caches images by their URL. */ -}}
+{{- define "comment-chip" -}}
+{{- $n := "warning" }}{{ if . }}{{ $n = "error" }}{{ end }}{{ $u := print "https://atlasgo.io/u/atlas-action/chip-" $n -}}
+<picture><source media="(prefers-color-scheme: dark)" srcset="{{ $u }}-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="{{ $u }}-light.svg?v=1"><img src="{{ $u }}-light.png?v=1" alt="{{ if . }}Error{{ else }}Warning{{ end }}" width="66" height="18" align="texttop"></picture>
+{{- end -}}
+{{- /* comment-finding is a finding: its file, if no list names it and the file failed without
+       a diagnostic, the kind of change, and the diagnostic as Atlas writes it, with its code
+       spans, such as `atlas:txmode none`, shown as code. */ -}}
+{{- define "comment-finding" -}}
+{{- with .Where }}<code>{{ md . }}</code>&nbsp;&nbsp;{{ end -}}
+{{- with .Label }}**{{ md . }}:** {{ end -}}
+{{- mdcode .Text -}}
+{{- end -}}
+{{- /* comment-footer closes the plan and lint comments with their links: the plan or the
+       lint report in Atlas Cloud, the commit, and the workflow run. */ -}}
+{{- define "comment-footer" -}}
+{{- with .Footer -}}
+<sub>{{ range $i, $l := . }}{{ if $i }} · {{ end }}{{ $l.Prefix }}{{ $t := escape $l.Text }}{{ if $l.Code }}{{ $t = printf "<code>%s</code>" $t }}{{ end }}{{ if $l.Href }}{{ link $t $l.Href }}{{ else }}{{ $t }}{{ end }}{{ end }}</sub>
+{{- end -}}
+{{- end -}}

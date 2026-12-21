@@ -150,8 +150,8 @@ func TestRenderPlanComment_MigrationView(t *testing.T) {
 	s, err := renderPlanComment(nil, &PlanComment{Plan: changesPlan(300), MigrationView: "collapsed"}, githubCommentLimit)
 	require.NoError(t, err)
 	require.NotContains(t, s, "Change summary")
-	require.Contains(t, s, "</h4>\n"+scriptClosed)
-	require.Contains(t, s, "</details>\n<h4>Atlas lint results</h4>")
+	require.Contains(t, s, "</h3>\n"+scriptClosed)
+	require.Contains(t, s, "</details>\n<hr>")
 }
 
 func TestRenderPlanComment_SummaryView(t *testing.T) {
@@ -195,7 +195,7 @@ func TestRenderPlanComment_Limit(t *testing.T) {
 	var (
 		p    = changesPlan(20)
 		size = func(sql bool) int {
-			s, err := RenderTemplate("schema-plan.tmpl", &PlanComment{Plan: p, Summary: true, SummarySQL: sql}, nil)
+			s, err := RenderTemplate("schema-plan-github.tmpl", &PlanComment{Plan: p, Summary: true, SummarySQL: sql}, nil)
 			require.NoError(t, err)
 			return len(s)
 		}
@@ -225,7 +225,7 @@ func TestRenderPlanComment_Limit(t *testing.T) {
 	require.Equal(t, before, s)
 	// The migration is kept in all of them.
 	for _, sql := range []bool{true, false} {
-		s, err := RenderTemplate("schema-plan.tmpl", &PlanComment{Plan: p, Summary: true, SummarySQL: sql}, nil)
+		s, err := RenderTemplate("schema-plan-github.tmpl", &PlanComment{Plan: p, Summary: true, SummarySQL: sql}, nil)
 		require.NoError(t, err)
 		require.Contains(t, s, "<details><summary><strong>Migration script</strong> · 20 statements, 120 lines</summary>")
 		require.Contains(t, s, "```sql\n"+strings.Trim(p.File.Migration, "\n")+"\n```")
@@ -254,11 +254,14 @@ func TestRenderPlanComment_NoSummary(t *testing.T) {
 			require.Equal(t, render(t, withoutChanges(p)), s)
 		})
 	}
-	// Other SCMs pass a map, and get the comment as before the summary.
+	// Other SCMs have their own template, and pass it a map. They get the comment as before the summary.
 	p := changesPlan(3)
 	s, err := RenderTemplate("schema-plan.tmpl", map[string]any{"Plan": p}, nil)
 	require.NoError(t, err)
-	require.Equal(t, render(t, withoutChanges(p)), s)
+	want, err := RenderTemplate("schema-plan.tmpl", map[string]any{"Plan": withoutChanges(p)}, nil)
+	require.NoError(t, err)
+	require.Equal(t, want, s)
+	require.True(t, strings.HasPrefix(s, "<h3>Atlas detected changes to the desired schema</h3>"), s)
 }
 
 func TestRenderPlanComment_Changes(t *testing.T) {
@@ -331,13 +334,15 @@ func TestRenderPlanComment_Delimiter(t *testing.T) {
 }
 
 func TestRenderPlanComment_NoLink(t *testing.T) {
-	// A plan that is not in Atlas Cloud has no link: the header shows its repository and URL instead.
-	const header = "<h4>Migration Plan for <code>app</code> • <code>atlas://app/plans/20260930120000</code></h4>"
+	// A plan that is not in Atlas Cloud has no links to it: the title shows its repository,
+	// and there is no footer. The steps to edit the plan name its URL.
 	p := changesPlan(1)
 	p.File.Link = ""
 	s, err := renderPlanComment(nil, &PlanComment{Plan: p}, githubCommentLimit)
 	require.NoError(t, err)
-	require.Contains(t, s, "</h3>\n"+header+"\n<details open><summary><strong>Change summary</strong>")
+	require.True(t, strings.HasPrefix(s, "<h3>🟢 Migration plan for <code>app</code>: no lint issues</h3>\n<details open><summary><strong>Change summary</strong>"), s)
+	require.True(t, strings.HasSuffix(s, "</details>"), s)
+	require.NotContains(t, s, "<sub>")
 	require.NotContains(t, s, "Atlas Cloud")
 	require.NotContains(t, s, `href=""`)
 	require.Contains(t, s, `atlas schema plan pull --url "atlas://app/plans/20260930120000"`)
@@ -345,13 +350,15 @@ func TestRenderPlanComment_NoLink(t *testing.T) {
 	p.File.Link = "https://test.atlasgo.cloud/schemas/1/plans/2"
 	linked, err := renderPlanComment(nil, &PlanComment{Plan: p}, githubCommentLimit)
 	require.NoError(t, err)
-	require.Equal(t, strings.Replace(linked, `<h4>Migration Plan for <a href="https://test.atlasgo.cloud/schemas/1" target="_blank">app</a> • `+
-		`<a href="https://test.atlasgo.cloud/schemas/1/plans/2" target="_blank">View on Atlas Cloud</a></h4>`, header, 1), s)
-	// Without a repository name, only the URL is shown.
-	p.File.Link, p.Repo = "", ""
+	linked = strings.Replace(linked, `<a href="https://test.atlasgo.cloud/schemas/1" target="_blank"><code>app</code></a>`, "<code>app</code>", 1)
+	linked = strings.Replace(linked, "\n"+`<sub><a href="https://test.atlasgo.cloud/schemas/1/plans/2" target="_blank">View on Atlas Cloud</a></sub>`, "", 1)
+	require.Equal(t, linked, s)
+	// Without a repository name, the title has none.
+	p.File.Link, p.File.URL, p.Repo = "", "", ""
 	s, err = renderPlanComment(nil, &PlanComment{Plan: p}, githubCommentLimit)
 	require.NoError(t, err)
-	require.Contains(t, s, "<h4>Migration Plan • <code>atlas://app/plans/20260930120000</code></h4>")
+	require.True(t, strings.HasPrefix(s, "<h3>🟢 Migration plan: no lint issues</h3>\n"), s)
+	require.True(t, strings.HasSuffix(s, "</details>"), s)
 }
 
 func TestPlanApprovalSummary(t *testing.T) {
@@ -467,7 +474,7 @@ func withoutChanges(p *atlasexec.SchemaPlan) *atlasexec.SchemaPlan {
 // render renders the plan comment as before the change summary.
 func render(t *testing.T, p *atlasexec.SchemaPlan) string {
 	t.Helper()
-	s, err := RenderTemplate("schema-plan.tmpl", &PlanComment{Plan: p}, nil)
+	s, err := RenderTemplate("schema-plan-github.tmpl", &PlanComment{Plan: p}, nil)
 	require.NoError(t, err)
 	return s
 }
@@ -513,9 +520,8 @@ func TestLintComment(t *testing.T) {
 	} {
 		require.Contains(t, body, s)
 	}
-	// The data file is in the lint table, but has no section.
-	require.Contains(t, body, "2_seed.sql")
-	require.NotContains(t, body, "<code>2_seed.sql</code>")
+	// The data file changes no object, so it has no section.
+	require.NotContains(t, body, "2_seed.sql")
 	require.True(t, strings.HasSuffix(body, "</table>\n</details>\n<!-- generated by ariga/atlas-action for app -->"))
 
 	// Large reports fit the limit of GitHub: the summary shows statement counts only, and then is left out.
@@ -527,21 +533,24 @@ func TestLintComment(t *testing.T) {
 			require.Contains(t, body, summary)
 			require.Contains(t, body, "<td>1 statement</td>")
 		} else {
-			require.Equal(t, "<strong>app</strong> · "+reportComment(t, r)+"\n<!-- generated by ariga/atlas-action for app -->", body)
+			require.Equal(t, "<h3>🟢 Migration lint for <code>app</code> passed</h3>\n<!-- generated by ariga/atlas-action for app -->", body)
 		}
 	}
 }
 
 func TestRenderLintComment_Open(t *testing.T) {
-	// Files are open while their objects fit in 15 rows, counted across files in lint order.
-	s := renderLint(t, lintReport(lintFile("1.sql", 10), lintFile("2.sql", 10), lintFile("3.sql", 5), lintFile("4.sql", 1)))
-	for name, open := range map[string]bool{"1.sql": true, "2.sql": false, "3.sql": true, "4.sql": false} {
-		d := "<details>"
-		if open {
-			d = "<details open>"
-		}
-		require.Contains(t, s, d+"<summary><strong>Changes in</strong> <code>"+name+"</code>")
+	// The changes of a lone file are open while its objects fit in 15 rows.
+	for n, d := range map[int]string{15: "<details open>", 16: "<details>"} {
+		s := renderLint(t, lintReport(lintFile("1.sql", n)))
+		require.Contains(t, s, d+"<summary><strong>Changes in</strong> <code>1.sql</code>", n)
 	}
+	// With more files, each starts collapsed, however few objects they have, so the comment
+	// lists them one line each.
+	s := renderLint(t, lintReport(lintFile("1.sql", 1), lintFile("2.sql", 2), lintFile("3.sql", 1)))
+	for _, name := range []string{"1.sql", "2.sql", "3.sql"} {
+		require.Contains(t, s, "<details><summary><strong>Changes in</strong> <code>"+name+"</code>")
+	}
+	require.NotContains(t, s, "<details open>")
 }
 
 func TestRenderLintComment_SchemaOnly(t *testing.T) {
@@ -608,7 +617,7 @@ func TestRenderLintComment_Limit(t *testing.T) {
 
 func TestRenderLintComment_NoSummary(t *testing.T) {
 	// Without a change summary, as from CLIs that don't report it, the comment is the same
-	// as before it, byte for byte. Other SCMs pass the report, and get the same comment.
+	// as before it, byte for byte.
 	f := lintFile("1.sql", 2)
 	f.Stmts, f.Changes = nil, nil
 	// A summary that fails to render is left out too.
@@ -618,7 +627,7 @@ func TestRenderLintComment_NoSummary(t *testing.T) {
 		s, err := renderLintComment(nil, &LintComment{Report: &MigrateLintReport{SummaryReport: r}}, githubCommentLimit)
 		require.NoError(t, err)
 		require.Equal(t, reportComment(t, r), s)
-		require.True(t, strings.HasSuffix(s, "</table>"))
+		require.NotContains(t, s, "Changes in")
 	}
 }
 
@@ -677,11 +686,10 @@ func renderLint(t *testing.T, r *atlasexec.SummaryReport) string {
 	return s
 }
 
-// reportComment renders the lint comment of the report, without a change summary,
-// as other SCMs do.
+// reportComment renders the lint comment of the report, without a change summary.
 func reportComment(t *testing.T, r *atlasexec.SummaryReport) string {
 	t.Helper()
-	s, err := RenderTemplate("migrate-lint.tmpl", &MigrateLintReport{SummaryReport: r}, nil)
+	s, err := RenderTemplate("migrate-lint-github.tmpl", &MigrateLintReport{SummaryReport: r}, nil)
 	require.NoError(t, err)
 	return s
 }

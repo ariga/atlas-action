@@ -1,0 +1,14 @@
+{{- /* migrate-lint-github opens the migrate lint comment and step summary on GitHub: the
+       title with the verdict, and the lint findings. The change summary of the linted files
+       (lint-changes.tmpl) and the footer (lint-footer.tmpl) follow it. An invalid atlas.sum
+       stops lint before it checks any file, so the comment says how to fix it, in a command
+       that quotes its values for the shell: a pull request controls them, and readers run it. */ -}}
+{{- $h := lintHead . -}}
+{{- template "comment-title" $h }}
+{{- with $h.Sum }}
+<p>{{ .HTML }}, so lint stopped before checking any file. If the change is on purpose, update the sum file and push it:</p>
+
+{{ fence "bash" .Command }}
+{{- else }}
+{{- template "comment-findings" $h }}
+{{- end -}}

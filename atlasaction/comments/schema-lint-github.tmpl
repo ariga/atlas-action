@@ -1,0 +1,8 @@
+{{- /* schema-lint-github is the schema lint comment and step summary on GitHub: the title
+       with the verdict, the lint findings with their files and lines, and the footer. */ -}}
+{{- $h := schemaLintHead . -}}
+{{- template "comment-title" $h }}
+{{- template "comment-findings" $h }}
+{{- with $h.Footer }}
+{{ template "comment-footer" $h }}
+{{- end -}}
