@@ -7,31 +7,25 @@ jobs:
   test:
     uses: ./.github/workflows/ci-go.yaml
     secrets: inherit
-  release:
+  # Release only the pushes that change VERSION.txt.
+  check:
     needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
-      status: ${{ steps.create-release.outputs.status }}
+      bumped: ${{ steps.version.outputs.bumped }}
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - name: Setup Git for GitHub bot
+      - id: version
         run: |
-          git config --local user.name 'github-actions[bot]'
-          git config --local user.email 'github-actions[bot]@users.noreply.github.com'
-        shell: bash
-      - name: Run Make Release
-        id: create-release
-        run: make release
-        shell: bash
+          git fetch --depth=1 origin "$BEFORE"
+          git diff --quiet "$BEFORE" HEAD -- VERSION.txt || echo "bumped=true" >> "$GITHUB_OUTPUT"
         env:
-          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
   build:
-    needs: [release]
+    needs: check
     environment: release
-    if: ${{ needs.release.outputs.status == 'created' }}
+    if: ${{ needs.check.outputs.bumped == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,6 +39,10 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Stop if a newer version is released
+        run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VC
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
@@ -80,7 +78,7 @@ jobs:
             atlas-action-linux-amd64
             atlas-action-linux-arm64
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
       - name: Upload Azure DevOps Extension
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -126,14 +124,33 @@ jobs:
           RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           RCLONE_S3_NO_CHECK_BUCKET: true
+  # Tag and release only once the binaries are on the CDN.
+  release:
+    needs: upload
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Setup Git for GitHub bot
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email 'github-actions[bot]@users.noreply.github.com'
+        shell: bash
+      - name: Run Make Release
+        run: make release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
   # The GitLab templates download the binaries, publish them only once they are on the CDN.
   sync-gitlab:
-    needs: upload
+    needs: release
     uses: ./.github/workflows/cd-sync-gitlab.yaml
     secrets: inherit
   # Run end-to-end test on the published binary.
   e2e-test:
-    needs: upload
+    needs: release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
