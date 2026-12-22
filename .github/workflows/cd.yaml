@@ -41,6 +41,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - name: Stop if this or a newer version is released
         run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VCu
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Set up QEMU
@@ -102,6 +103,7 @@ jobs:
       # Again: another version may be released while this job waits for its approval.
       - name: Stop if this or a newer version is released
         run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VCu
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Download binaries
