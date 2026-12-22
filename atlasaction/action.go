@@ -225,6 +225,7 @@ type (
 		Before        string                    // Commit SHA the branch pointed to before the push that triggered the action, if known.
 		Actor         *Actor                    // Actor is the user who triggered the action.
 		RerunCmd      string                    // RerunCmd is the command to rerun the action.
+		RunURL        string                    // RunURL is the page of the workflow run, on GitHub Actions.
 
 		PullRequest *PullRequest // PullRequest will be available if the event is "pull_request".
 		Comment     *Comment     // Comment will be available if the event is "issue_comment".
@@ -2514,21 +2515,30 @@ func (c PlanComment) SQL(idx []int) string {
 // the change summary. Sizes are measured in bytes, which never undercounts the characters
 // GitHub limits.
 func renderPlanComment(tc *TriggerContext, c *PlanComment, limit int) (string, error) {
+	// A comment over the limit drops the chips of its findings first, then the statements of
+	// its summary, and then the summary.
 	for _, sql := range []bool{true, false} {
 		if c.Summary, c.SummarySQL = true, sql; c.Changes() == nil {
 			break
 		}
 		// A summary that fails to render is left out, not the comment.
-		if s, err := RenderTemplate("schema-plan.tmpl", c, tc); err == nil && len(s) <= limit {
-			return s, nil
+		if s, err := RenderTemplate("schema-plan-github.tmpl", c, tc); err == nil {
+			if s, ok := fit(s, limit); ok {
+				return s, nil
+			}
 		}
 	}
 	c.Summary, c.SummarySQL = false, false
-	return RenderTemplate("schema-plan.tmpl", c, tc)
+	s, err := RenderTemplate("schema-plan-github.tmpl", c, tc)
+	if err != nil {
+		return "", err
+	}
+	s, _ = fit(s, limit)
+	return s, nil
 }
 
-// openObjects is the number of changed objects a lint comment shows open. The files
-// past them start collapsed.
+// openObjects is the most changed objects that the lint comment shows open, for a pull
+// request that changes one file. A longer file starts collapsed.
 const openObjects = 15
 
 // LintComment is the data of the migrate lint comment on GitHub, which adds a change summary.
@@ -2544,25 +2554,22 @@ type LintFile struct {
 }
 
 // ChangedFiles returns the files that change schema objects, in lint order. Files that
-// change none, such as data-only files, are left out. A file is open if its objects fit
-// in the openObjects rows, counted across files.
+// change none, such as data-only files, are left out. The changes of a lone file show
+// open, unless it has more than openObjects objects. With more files, each starts
+// collapsed, so the comment lists them one line each.
 func (c LintComment) ChangedFiles() []LintFile {
 	if c.Report == nil {
 		return nil
 	}
-	var (
-		fs   []LintFile
-		rows = openObjects
-	)
+	var fs []LintFile
 	for _, f := range c.Report.Files {
 		if f == nil || f.Changes == nil || len(f.Changes.Objects) == 0 {
 			continue
 		}
-		open := len(f.Changes.Objects) <= rows
-		if open {
-			rows -= len(f.Changes.Objects)
-		}
-		fs = append(fs, LintFile{FileReport: f, Open: open})
+		fs = append(fs, LintFile{FileReport: f})
+	}
+	if len(fs) == 1 {
+		fs[0].Open = len(fs[0].Changes.Objects) <= openObjects
 	}
 	return fs
 }
@@ -2604,23 +2611,37 @@ func stmtsText(name, text string, stmts []*migrate.Stmt, idx []int) string {
 	return strings.Join(lines, "\n")
 }
 
-// renderLintComment renders the migrate lint comment as other SCMs do, and adds the
-// change summary of the linted files, if they have one and it fits in limit: first with
-// the statements of each object, then with their counts only. Sizes are measured in
-// bytes, which never undercounts the characters GitHub limits.
+// renderLintComment renders the GitHub migrate lint comment: its head, the change summary
+// of the linted files, if they have one and it fits in limit, and its footer. The summary
+// is tried with the statements of each object first, then with their counts only. Sizes
+// are measured in bytes, which never undercounts the characters GitHub limits.
 func renderLintComment(tc *TriggerContext, c *LintComment, limit int) (string, error) {
-	comment, err := RenderTemplate("migrate-lint.tmpl", c.Report, tc)
-	if err != nil || len(c.ChangedFiles()) == 0 {
-		return comment, err
+	comment, err := RenderTemplate("migrate-lint-github.tmpl", c.Report, tc)
+	if err != nil {
+		return "", err
 	}
-	for _, sql := range []bool{true, false} {
-		c.SummarySQL = sql
-		// A summary that fails to render is left out, not the comment.
-		if s, err := RenderTemplate("lint-changes.tmpl", c, tc); err == nil && len(comment)+len(s) <= limit {
-			return comment + s, nil
+	footer, err := RenderTemplate("lint-footer.tmpl", c.Report, tc)
+	if err != nil {
+		return "", err
+	}
+	if footer != "" {
+		footer = "\n" + footer
+	}
+	// A comment over the limit drops the chips of its findings first, then the statements of
+	// its summary, and then the summary.
+	if len(c.ChangedFiles()) > 0 {
+		for _, sql := range []bool{true, false} {
+			c.SummarySQL = sql
+			// A summary that fails to render is left out, not the comment.
+			if s, err := RenderTemplate("lint-changes.tmpl", c, tc); err == nil {
+				if s, ok := fit(comment+s+footer, limit); ok {
+					return s, nil
+				}
+			}
 		}
 	}
-	return comment, nil
+	s, _ := fit(comment+footer, limit)
+	return s, nil
 }
 
 // diffStat holds the line counts of an object diff.
@@ -2726,15 +2747,7 @@ func RenderTemplate(name string, data any, tc *TriggerContext) (string, error) {
 				"driftChanges": driftChanges,
 				"filterIssues": filterIssues,
 				"stepIsError":  stepIsError,
-				"repoLink": func(planLink string) string {
-					// Extract repository link from plan link
-					// e.g. "https://ariga-atlas.atlasgo.cloud/schemas/1/plans/2"
-					// becomes "https://ariga-atlas.atlasgo.cloud/schemas/1"
-					if i := strings.LastIndex(planLink, "/plans/"); i != -1 {
-						return planLink[:i]
-					}
-					return planLink
-				},
+				"repoLink":     repoLink,
 				"stmtsDetected": func(plan *atlasexec.SchemaPlanFile) string {
 					switch l := len(plan.Stmts); l {
 					case 0:
@@ -2843,7 +2856,7 @@ func RenderTemplate(name string, data any, tc *TriggerContext) (string, error) {
 					return "\n\n" + fence(lang, code) + "\n\n"
 				},
 				// escape escapes the text characters that HTML would read as markup.
-				"escape": strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace,
+				"escape": escapeHTML,
 				// changeSign marks the operation of a changed object in the plan summary.
 				"changeSign": func(op string) string {
 					switch op {
@@ -2871,6 +2884,16 @@ func RenderTemplate(name string, data any, tc *TriggerContext) (string, error) {
 					return &PlanComment{}
 				},
 				"approveCommand": approveCommand,
+				// The head of the plan and lint comments on GitHub: their title, lint findings and footer.
+				"planHead":       func(p *atlasexec.SchemaPlan) *commentHead { return planHead(tc, p) },
+				"lintHead":       func(r *MigrateLintReport) *commentHead { return lintHead(tc, r) },
+				"schemaLintHead": func(r *SchemaLintReport) *commentHead { return schemaLintHead(tc, r) },
+				// md escapes text for a line of Markdown.
+				"md": escapeMarkdown,
+				// mdcode escapes text for a line of Markdown, except for its code spans.
+				"mdcode": escapeMarkdownCode,
+				// fence shows code, such as a command, in a code block that the code can't close.
+				"fence": fence,
 			}).
 			ParseFS(comments, "comments/*"),
 	)

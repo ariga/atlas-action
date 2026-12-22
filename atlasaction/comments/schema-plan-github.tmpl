@@ -1,0 +1,35 @@
+{{- /* schema-plan-github is the schema plan comment and step summary on GitHub. It opens
+       as the lint comments do, with the title, which has the lint verdict, and the lint
+       findings, and it closes with their footer, which has the links. Between them are the
+       change summary, the migration script and the steps to edit the plan, as on the other
+       platforms (schema-plan.tmpl). */ -}}
+{{- $h := planHead .Plan -}}
+{{- $c := planComment . -}}
+{{- template "comment-title" $h }}
+{{- template "comment-findings" $h }}
+{{- with .Plan.File }}
+{{- if $c.Changes }}
+{{- template "plan-changes" $c }}
+{{- template "plan-migration" $c }}
+{{ else if eq $c.MigrationView "collapsed" }}
+{{- template "plan-migration" $c }}
+{{ else }}
+{{- with .Migration }}{{ codeblock "sql" . }}{{- end -}}
+{{- end -}}
+{{- end -}}
+<hr>
+<details>
+<summary>📝 Steps to edit this migration plan</summary>
+
+{{ template "plan-modify/md" .Plan.File }}
+{{- if .RerunCommand }}
+4\. Re-trigger the `schema/plan` action to update this comment:
+```bash
+{{ .RerunCommand }}
+```
+{{- end }}
+
+</details>
+{{- with $h.Footer }}
+{{ template "comment-footer" $h }}
+{{- end -}}

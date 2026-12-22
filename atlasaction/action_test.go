@@ -2310,9 +2310,10 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>", heading)
-		require.Contains(t, sum, "2 new migration files detected")
-		require.Contains(t, sum, "2 reports were found in analysis")
+		require.True(t, strings.HasPrefix(heading, "<h3>🔴 Migration lint for <code>test-dir-slug</code> failed: "), heading)
+		// The findings follow the title that counts them, under the file that has them: lint
+		// checked two files.
+		require.Contains(t, sum, "</h3>\n\n<code>20230925192914.sql</code>\n\n- "+findingChip(t, true)+" **Destructive:**")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 		out := tt.out.String()
 		require.Contains(t, out, "error file=testdata/migrations_destructive/20230925192914.sql")
@@ -2394,9 +2395,10 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/drop_column</strong>", heading)
-		require.Contains(t, sum, "2 new migration files detected")
-		require.Contains(t, sum, "2 reports were found in analysis")
+		require.True(t, strings.HasPrefix(heading, "<h3>🔴 Migration lint for <code>test-dir-slug</code> failed: "), heading)
+		// The findings follow the title that counts them, under the file that has them: lint
+		// checked two files.
+		require.Contains(t, sum, "</h3>\n\n<code>20240626085324\\_drop\\_col.sql</code>\n\n- "+findingChip(t, true)+" **Destructive:**")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 		out := tt.out.String()
 		require.Contains(t, out, "error file=testdata/drop_column/20240626085324_drop_col.sql")
@@ -2501,9 +2503,10 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>migrations_destructive</strong>", heading)
-		require.Contains(t, sum, "2 new migration files detected")
-		require.Contains(t, sum, "2 reports were found in analysis")
+		require.True(t, strings.HasPrefix(heading, "<h3>🔴 Migration lint for <code>test-dir-slug</code> failed: "), heading)
+		// The findings follow the title that counts them, under the file that has them: lint
+		// checked two files.
+		require.Contains(t, sum, "</h3>\n\n<code>20230925192914.sql</code>\n\n- "+findingChip(t, true)+" **Destructive:**")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 		out := tt.out.String()
 		require.Contains(t, out, "error file=testdata/migrations_destructive/20230925192914.sql")
@@ -2594,9 +2597,10 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>migrations_destructive</strong>", heading)
-		require.Contains(t, sum, "2 new migration files detected")
-		require.Contains(t, sum, "2 reports were found in analysis")
+		require.True(t, strings.HasPrefix(heading, "<h3>🔴 Migration lint for <code>test-dir-slug</code> failed: "), heading)
+		// The findings follow the title that counts them, under the file that has them: lint
+		// checked two files.
+		require.Contains(t, sum, "</h3>\n\n<code>20230925192914.sql</code>\n\n- "+findingChip(t, true)+" **Destructive:**")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 		out := tt.out.String()
 		require.Contains(t, out, "error file=testdata/migrations_destructive/20230925192914.sql")
@@ -2652,28 +2656,7 @@ func TestMigrateLint(t *testing.T) {
 			"`atlas migrate lint` completed successfully, no issues found\n", tt.out.String())
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
-		require.Equal(t, `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations</strong>
-<table>
-  <thead>
-    <tr>
-      <th>Status</th>
-      <th>Step</th>
-      <th>Result</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>1 new migration file detected</td>
-      <td>20230922132634_init.sql</td>
-    </tr><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>No issues found</td>
-      <td></td>
-    </tr>
-  </tbody>
-</table>
-`, string(c))
+		require.Equal(t, "<h3>🟢 Migration lint for <code>test-dir-slug</code> passed</h3>\n", string(c))
 		require.Empty(t, must(tt.outputs()))
 	})
 	t.Run("lint summary - lint error - report uploaded", func(t *testing.T) {
@@ -2689,32 +2672,7 @@ func TestMigrateLint(t *testing.T) {
 		require.Equal(t, "::error file=testdata/migrations_destructive/20230925192914.sql,line=1,title=destructive changes detected::Dropping table \"t1\" (DS102)%0A%0ADetails: https://atlasgo.io/lint/analyzers#DS102\n", tt.out.String())
 		c, err := os.ReadFile(tt.env["GITHUB_STEP_SUMMARY"])
 		require.NoError(t, err)
-		require.Equal(t, `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
-<table>
-  <thead>
-    <tr>
-      <th>Status</th>
-      <th>Step</th>
-      <th>Result</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>1 new migration file detected</td>
-      <td>20230925192914.sql</td>
-    </tr><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>ERD and visual diff generated</td>
-      <td><a href="https://migration-lint-report-url#erd" target="_blank">View Visualization</a></td>
-    </tr><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/error.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/error.svg?v=1"/></picture></div></td>
-      <td>Analyze 20230925192914.sql<br/>1 reports were found in analysis</td>
-      <td><b>Destructive changes detected</b><br/>Dropping table "t1"&nbsp;<a href="https://atlasgo.io/lint/analyzers#DS102" target="_blank">(DS102)</a><br/></td>
-    </tr><tr><td colspan="4"><div align="center">Read the full linting report on <a href="https://migration-lint-report-url" target="_blank">Atlas Cloud</a></div></td></tr>
-  </tbody>
-</table>
-`, string(c))
+		require.Equal(t, strings.TrimSuffix(destructiveSummary, "\n")+"\n"+`<sub><a href="https://migration-lint-report-url" target="_blank">View on Atlas Cloud</a></sub>`+"\n", string(c))
 		require.Equal(t, map[string]string{"report-url": "https://migration-lint-report-url"}, must(tt.outputs()))
 	})
 	t.Run("lint comment - lint error - report not uploaded", func(t *testing.T) {
@@ -2791,9 +2749,9 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/diagnostics</strong>", heading)
-		require.Contains(t, sum, "2 new migration files detected")
-		require.Contains(t, sum, "1 reports were found in analysis")
+		require.True(t, strings.HasPrefix(heading, "<h3>🟡 Migration lint for <code>test-dir-slug</code> passed with "), heading)
+		// Lint checked two files, so the findings follow under the file that has them.
+		require.Contains(t, sum, "</h3>\n\n<code>20231016114135\\_add\\_not\\_null.sql</code>\n\n- "+findingChip(t, false)+" **Data dependent:**")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 		out := tt.out.String()
 		require.Contains(t, out, "warning file=testdata/diagnostics/20231016114135_add_not_null.sql")
@@ -2814,9 +2772,8 @@ func TestMigrateLint(t *testing.T) {
 		require.NoError(t, err)
 		sum := string(c)
 		heading, _, _ := strings.Cut(sum, "\n")
-		require.Equal(t, "<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations</strong>", heading)
-		require.Contains(t, sum, "1 new migration file detected")
-		require.Contains(t, sum, "No issues found")
+		require.Equal(t, "<h3>🟢 Migration lint for <code>test-dir-slug</code> passed</h3>", heading)
+		require.NotContains(t, sum, "\n- ", "no findings")
 		require.Contains(t, sum, `<a href="https://migration-lint-report-url" target="_blank">`)
 	})
 	t.Run("lint summary - lint success - vars input", func(t *testing.T) {
@@ -2906,7 +2863,7 @@ func TestMigrateLint(t *testing.T) {
 			if gh.Method != http.MethodPost {
 				return false
 			}
-			if !strings.Contains(gh.Body, "No issues found") {
+			if !strings.Contains(gh.Body, "Migration lint for <code>test-dir-slug</code> passed") {
 				return false
 			}
 			return strings.Contains(gh.Body, "generated by ariga/atlas-action for test-dir-slug")
@@ -2921,7 +2878,7 @@ func TestMigrateLint(t *testing.T) {
 			if gh.Method != http.MethodPost {
 				return false
 			}
-			if !strings.Contains(gh.Body, "2 reports were found in analysis") {
+			if !strings.Contains(gh.Body, "Migration lint for <code>test-dir-slug</code> failed: ") {
 				return false
 			}
 			return strings.Contains(gh.Body, "generated by ariga/atlas-action for test-dir-slug")
@@ -2936,7 +2893,7 @@ func TestMigrateLint(t *testing.T) {
 			if gh.Method != http.MethodPatch {
 				return false
 			}
-			if !strings.Contains(gh.Body, "2 reports were found in analysis") {
+			if !strings.Contains(gh.Body, "Migration lint for <code>other-dir-slug</code> failed: ") {
 				return false
 			}
 			return strings.Contains(gh.Body, "generated by ariga/atlas-action for other-dir-slug")
@@ -3121,28 +3078,19 @@ func destructiveReport() *atlasexec.SummaryReport {
 }
 
 // destructiveSummary is the step summary of destructiveReport without a report URL.
-const destructiveSummary = `<strong>test-dir-slug</strong> · <code>atlas migrate lint</code> on <strong>testdata/migrations_destructive</strong>
-<table>
-  <thead>
-    <tr>
-      <th>Status</th>
-      <th>Step</th>
-      <th>Result</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/success.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/success.svg?v=1"/></picture></div></td>
-      <td>1 new migration file detected</td>
-      <td>20230925192914.sql</td>
-    </tr><tr>
-      <td><div align="center"><picture><source media="(prefers-color-scheme: light)" srcset="https://release.ariga.io/images/assets/error.svg?v=1"><img width="20px" height="20px" src="https://release.ariga.io/images/assets/error.svg?v=1"/></picture></div></td>
-      <td>Analyze 20230925192914.sql<br/>1 reports were found in analysis</td>
-      <td><b>Destructive changes detected</b><br/>Dropping table "t1"&nbsp;<a href="https://atlasgo.io/lint/analyzers#DS102" target="_blank">(DS102)</a><br/></td>
-    </tr>
-  </tbody>
-</table>
+const destructiveSummary = `<h3>🔴 Migration lint for <code>test-dir-slug</code> failed: 1 error</h3>
+
+- <picture><source media="(prefers-color-scheme: dark)" srcset="https://atlasgo.io/u/atlas-action/chip-error-dark.svg?v=1"><source media="(prefers-color-scheme: light)" srcset="https://atlasgo.io/u/atlas-action/chip-error-light.svg?v=1"><img src="https://atlasgo.io/u/atlas-action/chip-error-light.png?v=1" alt="Error" width="66" height="18" align="texttop"></picture> **Destructive:** Dropping table "t1"
+
 `
+
+// findingChip is the chip of a finding in the lint comments: Error or Warning.
+func findingChip(t *testing.T, err bool) string {
+	t.Helper()
+	s, e := atlasaction.RenderTemplate("comment-chip", err, nil)
+	require.NoError(t, e)
+	return s
+}
 
 type test struct {
 	db        string
@@ -4373,7 +4321,7 @@ func TestSchemaLint(t *testing.T) {
 		require.Nil(t, err)
 		require.Len(t, comments, 1)
 		require.Contains(t, comments[0]["body"].(string), "Naming conventions")
-		require.Contains(t, comments[0]["body"].(string), "Rule \"primary-key-required\"")
+		require.Contains(t, comments[0]["body"].(string), "**primary-key-required:**")
 		require.Contains(t, comments[0]["body"].(string), "generated by ariga/atlas-action for file://schema.hcl")
 		require.Equal(t, 1, postCount)
 		require.Equal(t, 0, patchCount)
