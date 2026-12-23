@@ -85,7 +85,8 @@ jobs:
         with:
           name: azure-devops-extension
           path: .github/azure-devops/ariga.atlas-action-*.vsix
-  # Sync the built binaries to the release CDN (R2 and S3).
+  # Publish the binaries to the release CDN (R2 and S3), run the end-to-end test on them,
+  # and only then advance the rolling "-v1" keys that the "@v1" users download.
   # Runs in the "release" environment so the release credentials are scoped to it.
   # S3 is accessed with GitHub OIDC: the role's trust policy must allow the subject
   # "repo:ariga/atlas-action:environment:release" with the audience "sts.amazonaws.com".
@@ -131,13 +132,8 @@ jobs:
           RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           RCLONE_S3_NO_CHECK_BUCKET: true
-  # Run end-to-end test on the published binary, before the version is tagged:
-  # the actions at the commit being released download its own binary, atlas-action-<sha>.
-  e2e-test:
-    needs: upload
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # End-to-end test: the actions at the commit being released download its own binary,
+      # atlas-action-<sha>, just published above.
       - uses: ariga/setup-atlas@2f3c785c89a15e1c0d07bcae3900fb5feb969eea # v0
         with:
           cloud-token: ${{ secrets.ATLAS_TOKEN }}
@@ -161,15 +157,37 @@ jobs:
               "dev-url": "sqlite://dev?mode=memory",
               "dir-name": "test-dir-sqlite"
             }'
+      # Again: another version may be released while the end-to-end test runs.
+      - name: Stop if this or a newer version is released
+        run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VCu
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Advance the rolling keys
+        run: make s3-upload-rolling
+        env:
+          AWS_REGION: us-east-1
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_S3_NO_CHECK_BUCKET: true
   # Tag and release only once the binaries are on the CDN and pass the end-to-end test.
   release:
-    needs: e2e-test
+    needs: upload
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      # Again: "make release" would move the major tag back if a newer version was released since.
+      - name: Stop if this or a newer version is released
+        run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VCu
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Setup Git for GitHub bot
         run: |
           git config --local user.name 'github-actions[bot]'
