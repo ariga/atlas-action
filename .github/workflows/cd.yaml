@@ -85,7 +85,8 @@ jobs:
         with:
           name: azure-devops-extension
           path: .github/azure-devops/ariga.atlas-action-*.vsix
-  # Sync the built binaries to the release CDN (R2 and S3).
+  # Sync the built binaries to the release CDN (R2 and S3), except the rolling "-v1" keys:
+  # "release" writes those once the end-to-end test passes.
   # Runs in the "release" environment so the release credentials are scoped to it.
   # S3 is accessed with GitHub OIDC: the role's trust policy must allow the subject
   # "repo:ariga/atlas-action:environment:release" with the audience "sts.amazonaws.com".
@@ -131,15 +132,85 @@ jobs:
           RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           RCLONE_S3_NO_CHECK_BUCKET: true
-  # Tag and release only once the binaries are on the CDN.
-  release:
+  # Run end-to-end test on the published binary, without the release credentials:
+  # the actions at the commit being released download its own binary, atlas-action-<sha>.
+  e2e-test:
     needs: upload
     runs-on: ubuntu-latest
     permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ariga/setup-atlas@2f3c785c89a15e1c0d07bcae3900fb5feb969eea # v0
+        with:
+          cloud-token: ${{ secrets.ATLAS_TOKEN }}
+      - name: Run Migrate Lint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        uses: jenseng/dynamic-uses@8bc24f0360175e710da532c4d19eafdbed489a06 # v1
+        with:
+          uses: ariga/atlas-action/migrate/lint@${{ github.sha }}
+          with: '{
+              "dir": "file://atlasaction/testdata/migrations",
+              "dev-url": "sqlite://dev?mode=memory",
+              "dir-name": "test-dir-sqlite"
+            }'
+      - name: Run Migrate Push
+        uses: jenseng/dynamic-uses@8bc24f0360175e710da532c4d19eafdbed489a06 # v1
+        with:
+          uses: ariga/atlas-action/migrate/push@${{ github.sha }}
+          with: '{
+              "dir": "file://atlasaction/testdata/migrations",
+              "dev-url": "sqlite://dev?mode=memory",
+              "dir-name": "test-dir-sqlite"
+            }'
+  # Once the binaries pass the end-to-end test, advance the rolling "-v1" keys and tag the release.
+  # One release at a time: the check below then sees any release that finished first, so an
+  # older version never moves the "-v1" keys or the major tag back. The "release" environment
+  # holds the CDN credentials, as for "upload".
+  release:
+    needs: e2e-test
+    runs-on: ubuntu-latest
+    environment: release
+    concurrency:
+      group: cd-release
+      queue: max
+    permissions:
       contents: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Stop if this or a newer version is released
+        run: (gh release view --json tagName -q .tagName; cat VERSION.txt) | sort -VCu
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Download binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: binaries
+          path: .
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Install rclone
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          rclone version
+      - name: Advance the rolling keys
+        run: make s3-upload-rolling
+        env:
+          AWS_REGION: us-east-1
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_S3_NO_CHECK_BUCKET: true
       - name: Setup Git for GitHub bot
         run: |
           git config --local user.name 'github-actions[bot]'
@@ -155,32 +226,3 @@ jobs:
     needs: release
     uses: ./.github/workflows/cd-sync-gitlab.yaml
     secrets: inherit
-  # Run end-to-end test on the published binary.
-  e2e-test:
-    needs: release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: ariga/setup-atlas@2f3c785c89a15e1c0d07bcae3900fb5feb969eea # v0
-        with:
-          cloud-token: ${{ secrets.ATLAS_TOKEN }}
-      - name: Run Migrate Lint
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        uses: jenseng/dynamic-uses@8bc24f0360175e710da532c4d19eafdbed489a06 # v1
-        with:
-          uses: ariga/atlas-action/migrate/lint@bd4788aca759a66eeda1ff9561d2dcb675a7c182 # v1.16.0
-          with: '{
-              "dir": "file://atlasaction/testdata/migrations",
-              "dev-url": "sqlite://dev?mode=memory",
-              "dir-name": "test-dir-sqlite"
-            }'
-      - name: Run Migrate Push
-        uses: jenseng/dynamic-uses@8bc24f0360175e710da532c4d19eafdbed489a06 # v1
-        with:
-          uses: ariga/atlas-action/migrate/push@bd4788aca759a66eeda1ff9561d2dcb675a7c182 # v1.16.0
-          with: '{
-              "dir": "file://atlasaction/testdata/migrations",
-              "dev-url": "sqlite://dev?mode=memory",
-              "dir-name": "test-dir-sqlite"
-            }'

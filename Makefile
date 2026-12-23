@@ -34,8 +34,9 @@ test:
 # Keys named after a full version or a commit are immutable, the bucket policy
 # only accepts them with "If-None-Match: *". They are written by s3-put-once.sh
 # first, which treats an existing key with identical content as already
-# published (a re-run) and fails on different content. Only then are the
-# rolling "-$(MAJOR_VER)" keys, which change on every release, overwritten.
+# published (a re-run) and fails on different content. The rolling
+# "-$(MAJOR_VER)" keys, which change on every release, are overwritten by
+# s3-upload-rolling, run once the end-to-end test passes on the commit's binary.
 # For every key S3 comes before R2, so a conflict aborts before R2 is touched.
 #
 # Every command is its own recipe line: make stops at the first one that fails.
@@ -65,6 +66,9 @@ s3-upload: $(ATLAS_BIN_LINUX_AMD64) $(ATLAS_BIN_LINUX_ARM64)
 	rclone copyto ./$(ATLAS_BIN_LINUX_AMD64) $(R2_DEST)/$(ATLAS_BIN_LINUX_AMD64)-$(FULL_COMMIT)
 	rclone copyto ./$(ATLAS_BIN_LINUX_ARM64) $(R2_DEST)/$(ATLAS_BIN_LINUX_ARM64)-$(VERSION)
 	rclone copyto ./$(ATLAS_BIN_LINUX_ARM64) $(R2_DEST)/$(ATLAS_BIN_LINUX_ARM64)-$(FULL_COMMIT)
+
+.PHONY: s3-upload-rolling
+s3-upload-rolling: $(ATLAS_BIN_LINUX_AMD64) $(ATLAS_BIN_LINUX_ARM64)
 	@echo "==> S3 and R2: rolling $(MAJOR_VER) keys"
 	aws s3 cp ./$(ATLAS_BIN_LINUX_AMD64) $(S3_DEST)/$(BINARY_NAME)-$(MAJOR_VER)
 	rclone copyto ./$(ATLAS_BIN_LINUX_AMD64) $(R2_DEST)/$(BINARY_NAME)-$(MAJOR_VER)
