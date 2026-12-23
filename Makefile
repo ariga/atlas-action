@@ -88,12 +88,10 @@ $(BINARY_NAME)-linux-%:
 
 .PHONY: release
 release:
-	@LATEST_VERSION=$$(gh release view --json tagName -q '.tagName' || echo "none"); \
+	@set -e; \
+	LATEST_VERSION=$$(gh release view --json tagName -q '.tagName' || echo "none"); \
 	if [ "$$LATEST_VERSION" = "$(VERSION)" ]; then \
 		echo "Latest release is already $(VERSION). No action needed."; \
-		if [ ! -z "$$GITHUB_OUTPUT" ]; then \
-			echo "status=exists" >> "$$GITHUB_OUTPUT"; \
-		fi; \
 	else \
 		echo "Creating new release for version $(VERSION)"; \
 		git fetch --force --tags origin; \
@@ -107,18 +105,15 @@ release:
 			git tag -a "$(VERSION)" "$(FULL_COMMIT)" -m "release: $(VERSION)"; \
 			git push origin "refs/tags/$(VERSION)"; \
 		fi; \
+		echo "Updating major version tag to $(MAJOR_VER)"; \
+		git tag -fa "$(MAJOR_VER)" -m "release: update $(MAJOR_VER) tag"; \
+		git push origin "$(MAJOR_VER)" --force; \
 		if [ "$$LATEST_VERSION" = "none" ]; then \
 			gh release create "$(VERSION)" --verify-tag --generate-notes; \
 		else \
 			gh release create "$(VERSION)" \
 				--verify-tag \
 				--notes-start-tag="$$LATEST_VERSION" --generate-notes; \
-		fi; \
-		echo "Updating major version tag to $(MAJOR_VER)"; \
-		git tag -fa "$(MAJOR_VER)" -m "release: update $(MAJOR_VER) tag"; \
-		git push origin "$(MAJOR_VER)" --force; \
-		if [ ! -z "$$GITHUB_OUTPUT" ]; then \
-			echo "status=created" >> "$$GITHUB_OUTPUT"; \
 		fi; \
 	fi
 
